@@ -66,9 +66,23 @@ public final class CustomBladeRenderer extends SlashBladeTEISR {
      */
     public static void onRenderOverride(RenderOverrideEvent event) {
         ItemStack stack = event.getStack();
+        String target = event.getTarget().toLowerCase(Locale.ROOT);
+        // 普通拔刀剑出炉后给整把刀的所有网格倒放炉温颜色，刀刃、刀柄、刀镡与刀鞘一起缓慢冷却。
+        if (!stack.is(GeneratedMod.CUSTOM_BLADE.get()) && BladeData.isSlashBlade(stack)
+                && BladeData.hotSince(stack) > 0) {
+            net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+            if (minecraft.level != null
+                    && minecraft.level.getGameTime() - BladeData.hotSince(stack)
+                    < cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.coolingTicks(stack)) {
+                var tinted = HeatTint.heatedBlade(event.getBuffer(), stack, minecraft.level);
+                var vertices = tinted.getBuffer(event.getGetRenderType().apply(event.getTexture()));
+                event.getModel().tessellatePart(vertices, event.getPoseStack(), event.getPackedLightIn(), WHITE, event.getTarget());
+                event.setCanceled(true);
+            }
+            return;
+        }
         if (!stack.is(GeneratedMod.CUSTOM_BLADE.get())) return;
 
-        String target = event.getTarget().toLowerCase(Locale.ROOT);
         boolean luminous = target.endsWith("_luminous") || target.endsWith("_lumino");
         String baseTarget = luminous
                 ? target.substring(0, target.lastIndexOf('_'))
@@ -116,9 +130,9 @@ public final class CustomBladeRenderer extends SlashBladeTEISR {
         }
     }
 
-    /** 在制作台侧栏绘制当前下拉栏选中的真实 OBJ 部件，所见即最终组装后的来源模型。 */
+    /** 在制作台侧栏绘制当前下拉栏选中的真实 OBJ 部件，并按面板当前 RGB 滤镜同步预览染色。 */
     public static void renderWorkbenchPreview(GuiGraphics graphics, BladePartCatalog.Entry entry, int part,
-                                               int centerX, int centerY, int width, int height) {
+                                               int centerX, int centerY, int width, int height, int rgb) {
         if (entry == null || part < 0 || part > 3) return;
         WavefrontObject model = BladeModelManager.getInstance().getModel(entry.model());
         PartKind kind = PartKind.values()[part];
@@ -148,7 +162,8 @@ public final class CustomBladeRenderer extends SlashBladeTEISR {
             pose.translate(-bounds.centerX(), -bounds.centerY(), -bounds.depthCenter());
         }
         VertexConsumer vertices = graphics.bufferSource().getBuffer(RenderType.entityCutoutNoCull(entry.texture()));
-        for (Face face : faces) face.addFaceForRender(vertices, pose, LightTexture.FULL_BRIGHT, WHITE);
+        int color = 0xFF000000 | (rgb & 0xFFFFFF);
+        for (Face face : faces) face.addFaceForRender(vertices, pose, LightTexture.FULL_BRIGHT, color);
         graphics.flush();
         pose.popPose();
     }
@@ -162,8 +177,17 @@ public final class CustomBladeRenderer extends SlashBladeTEISR {
         if (faces.isEmpty()) return;
 
         RenderType renderType = event.getGetRenderType().apply(texture);
-        VertexConsumer vertices = event.getBuffer().getBuffer(renderType);
-        for (Face face : faces) face.addFaceForRender(vertices, pose, event.getPackedLightIn(), WHITE);
+        net.minecraft.client.renderer.MultiBufferSource partBuffers = event.getBuffer();
+        net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+        if (BladeData.hotSince(stack) > 0 && minecraft.level != null
+                && minecraft.level.getGameTime() - BladeData.hotSince(stack)
+                < cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.coolingTicks(stack)) {
+            partBuffers = HeatTint.heatedBlade(partBuffers, stack, minecraft.level);
+        }
+        // RGB 滤镜染色：顶点色乘进部件贴图，白=原色，红/绿/蓝通道分别按记录值缩放。
+        int color = 0xFF000000 | BladeData.customPartColor(stack, index);
+        VertexConsumer vertices = partBuffers.getBuffer(renderType);
+        for (Face face : faces) face.addFaceForRender(vertices, pose, event.getPackedLightIn(), color);
 
         if (!luminous && stack.hasFoil() && event.isEnableEffect()) {
             RenderType glint = event.getTarget().startsWith("item_")

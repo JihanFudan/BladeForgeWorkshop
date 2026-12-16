@@ -46,7 +46,7 @@ public final class BladeAssembly {
 
     /** 玩家 UUID → 进行中的组装会话（仅服务端）。 */
     private record Session(int entityId, long startTick, int kind, int metal, Item tsuba,
-                           ResourceKey<Level> levelKey) {
+                           float forgeAttack, int forgeDurability, ResourceKey<Level> levelKey) {
     }
 
     private static final Map<UUID, Session> ACTIVE = new ConcurrentHashMap<>();
@@ -113,7 +113,7 @@ public final class BladeAssembly {
         long now = player.level().getGameTime();
         ACTIVE.put(player.getUUID(),
                 new Session(player.getId(), now, bamboo ? KIND_BAMBOO : KIND_WOOD, metal, tsuba,
-                        player.level().dimension()));
+                        0, 0, player.level().dimension()));
         BladeAssemblyNetwork.broadcastStart(player, bamboo ? KIND_BAMBOO : KIND_WOOD, metal, now);
         Level level = player.level();
         level.playSound(null, player, bamboo ? InspectSounds.SPIN_BAMBOO.get() : InspectSounds.SPIN_WOOD.get(),
@@ -137,10 +137,14 @@ public final class BladeAssembly {
         consumeOne(player, GeneratedMod.BLADE_HANDLE.get());
         consumeOne(player, GeneratedMod.BLADE_SHEATH.get());
         consumeOne(player, net.minecraft.world.item.Items.SNOW_BLOCK);
+        int guardAttack = metal == METAL_GOLD ? 2 : metal == METAL_COPPER ? 1 : 0;
+        int guardDurability = metal == METAL_IRON ? 5 : 1;
+        float forgeAttack = guardAttack + BladeData.ratioAttackBonus(heldBlade);
+        int forgeDurability = guardDurability + BladeData.ratioDurabilityBonus(heldBlade);
         heldBlade.shrink(1);
         long now = player.level().getGameTime();
         ACTIVE.put(player.getUUID(), new Session(player.getId(), now, KIND_FROST, metal, tsuba,
-                player.level().dimension()));
+                forgeAttack, forgeDurability, player.level().dimension()));
         BladeAssemblyNetwork.broadcastStart(player, KIND_FROST, metal, now);
         player.level().playSound(null, player, InspectSounds.SPIN_WOOD.get(), SoundSource.PLAYERS, 0.9f, 1.55f);
         return true;
@@ -190,7 +194,9 @@ public final class BladeAssembly {
                 tell(player, "msg." + GeneratedMod.MOD_ID + ".assembly_failed");
                 return;
             }
-            BladeData.markBlade(out, 0, 0, guardName(session.metal()));
+            // 寒霜也必须吃到成品刀条的钢材修正与纯金属刀镡修正。
+            BladeData.applyUpgradeBonus(out, session.forgeAttack(), session.forgeDurability(), guardName(session.metal()));
+            BladeData.rememberDefinition(out, BladeData.frostBlade(player.level().registryAccess()));
             // 自带附魔（力量 V · 灵魂疾行 II · 荆棘 III）现在由 named_blades/frost.json
             // 的 enchantments 提供，与其他妖刀同一机制，在 frostBlade() 内已挂好。
             player.getInventory().placeItemBackInInventory(out);

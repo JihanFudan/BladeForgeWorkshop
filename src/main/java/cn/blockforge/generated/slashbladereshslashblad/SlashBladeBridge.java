@@ -11,6 +11,7 @@ public final class SlashBladeBridge {
     private static final Method SAVE;
     private static final Method LOAD;
     private static final Method SET_SLASH_ART;
+    private static final Method GET_SLASH_ART;
     static {
         try {
             Class<?> access = Class.forName("mods.flammpfeil.slashblade.capability.slashblade.BladeStateAccess");
@@ -19,6 +20,7 @@ public final class SlashBladeBridge {
             SAVE = state.getMethod("serializeNBT");
             LOAD = state.getMethod("deserializeNBT", CompoundTag.class);
             SET_SLASH_ART = state.getMethod("setSlashArtsKey", net.minecraft.resources.ResourceLocation.class);
+            GET_SLASH_ART = state.getMethod("getSlashArtsKey");
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("需要支持 BladeStateAccess 的 1.21.1 版 SlashBlade Resharped", e);
         }
@@ -52,6 +54,16 @@ public final class SlashBladeBridge {
     public static void setSlashArt(ItemStack stack, net.minecraft.resources.ResourceLocation slashArt) {
         try { SET_SLASH_ART.invoke(state(stack), slashArt); }
         catch (ReflectiveOperationException e) { throw new IllegalStateException("无法写入拔刀剑 SA", e); }
+    }
+
+    /** 读出刀身当前记录的 SA；读不到（异常或空）返回 null，调用方自行回退默认值。 */
+    public static net.minecraft.resources.ResourceLocation getSlashArt(ItemStack stack) {
+        try {
+            Object value = GET_SLASH_ART.invoke(state(stack));
+            return value instanceof net.minecraft.resources.ResourceLocation key ? key : null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
     }
 
     public static void broadcastMotion(net.minecraft.world.entity.LivingEntity entity,

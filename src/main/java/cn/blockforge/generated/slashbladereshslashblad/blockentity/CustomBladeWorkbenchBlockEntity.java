@@ -15,12 +15,19 @@ import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 
 public final class CustomBladeWorkbenchBlockEntity extends BlockEntity implements MenuProvider {
-    public static final int SLOT_COUNT = 4;
-    public static final int SELECTION_COUNT = 5;
+    /** 四个材料槽 + 一个专属拆分槽（存旧档只有 4 槽时自动补空槽）。 */
+    public static final int SLOT_COUNT = CustomBladeWorkbenchMenu.BLADE_SLOT + 1;
+    public static final int SELECTION_COUNT = CustomBladeWorkbenchMenu.DATA_COUNT;
     private final SimpleContainer inventory = new SimpleContainer(SLOT_COUNT) {
         @Override public void setChanged() { super.setChanged(); CustomBladeWorkbenchBlockEntity.this.setChanged(); }
     };
-    private final int[] selections = new int[SELECTION_COUNT];
+    private final int[] selections = defaultSelections();
+    private static int[] defaultSelections() {
+        int[] values = new int[SELECTION_COUNT];
+        // 四个染色槽默认纯白（不染色），与菜单里的 DYE_DATA_BASE 约定一致。
+        for (int i = CustomBladeWorkbenchMenu.DYE_DATA_BASE; i < SELECTION_COUNT; i++) values[i] = 0xFFFFFF;
+        return values;
+    }
     private final ContainerData data = new ContainerData() {
         @Override public int get(int index) { return index >= 0 && index < SELECTION_COUNT ? selections[index] : 0; }
         @Override public void set(int index, int value) { if (index >= 0 && index < SELECTION_COUNT) { selections[index] = Math.max(0, value); setChanged(); } }
@@ -47,7 +54,10 @@ public final class CustomBladeWorkbenchBlockEntity extends BlockEntity implement
     @Override protected void loadAdditional(net.minecraft.nbt.CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         inventory.fromTag(tag.getList("Items", net.minecraft.nbt.Tag.TAG_COMPOUND), registries);
-        for (int i = 0; i < SELECTION_COUNT; i++) selections[i] = Math.max(0, tag.getInt("Selection" + i));
+        for (int i = 0; i < SELECTION_COUNT; i++) {
+            // 旧存档没有染色槽记录：保持默认纯白，别把缺记录读成黑色。
+            if (tag.contains("Selection" + i)) selections[i] = Math.max(0, tag.getInt("Selection" + i));
+        }
     }
     @Override protected void saveAdditional(net.minecraft.nbt.CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);

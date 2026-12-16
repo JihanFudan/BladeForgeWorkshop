@@ -271,6 +271,18 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
             return ItemInteractionResult.SUCCESS;
         }
         int grade = fusionGrade(held);
+        // 钢系锭材放上铁砧时只记录欠火程度，不在放料阶段抽取融合结果。
+        // 必须凑齐 5 枚并用锻造锤敲击，才会按距离完美时间的远近判定是否失败。
+        // 炼钢和后续热工件仍需保留至少 10 秒冷却窗口。
+        if (grade < 0 && (held.is(GeneratedMod.HEATED_IRON.get()) || isHeatedWork(held))
+                && !forgeReady(level, held)) {
+            tell(player, "锻造失败：材料已接近冷却，请放回烧铁炉继续加热。");
+            level.playSound(null, pos, SoundEvents.ANVIL_LAND, SoundSource.BLOCKS, 0.8f, 0.55f);
+            return ItemInteractionResult.SUCCESS;
+        }
+        if (grade < 0 && (held.is(GeneratedMod.HEATED_IRON.get()) || isHeatedWork(held))) {
+            lockUnderheatPenalty(level, held);
+        }
         // 刀剑升级、热工件和锭材配比三种操作互斥，防止材料混入别的工序。
         if ((grade >= 0 || held.is(GeneratedMod.HEATED_IRON.get())) && !inventory.getItem(0).isEmpty()) {
             tell(player, "先完成当前工件，再放灼热锭材。");
@@ -287,6 +299,7 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
                 tell(player, "融合槽已满（5/5），用锻造锤锤第一锤（" + bonusText(full) + "）。");
                 return ItemInteractionResult.SUCCESS;
             }
+            lockUnderheatPenalty(level, held);
             addHeated(fusionSlotFor(grade), held);
             tell(player, "灼热" + ingotName(held) + "已放上铁砧：融合槽 " + fusionCount() + "/5（" + fusionSummary()
                     + "），按当前配比 " + bonusText(fusionCounts()) + "。凑满 5 枚后锤第一锤。");
@@ -354,6 +367,27 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
     /** 锻造锤右键铁砧：按当前槽内容推进一道工序。 */
     private void strike(Level level, BlockPos pos, Player player) {
         ItemStack work = inventory.getItem(0);
+        // 融合失败只在 5 枚钢材全部放齐并敲下第一锤时判定。
+        // 欠火比例沿直线变化：离烧透越远失败率越高，越接近烧透失败率越低。
+        if (fusionCount() == 5) {
+            for (int slot : FUSION_SLOTS) lockUnderheatPenalty(level, inventory.getItem(slot));
+            float failureChance = fusionUnderheatRatio(level);
+            if (failureChance > 0.0f && level.random.nextFloat() < failureChance) {
+                for (int slot : FUSION_SLOTS) giveBack(player, inventory.removeItemNoUpdate(slot));
+                tell(player, "融合失败：5 枚钢材已全部返还背包，可放回烧铁炉继续加热。");
+                level.playSound(null, pos, SoundEvents.ANVIL_LAND, SoundSource.BLOCKS, 0.8f, 0.55f);
+                sync();
+                return;
+            }
+        }
+        // 非融合工序仍要求至少保留 10 秒冷却时间；融合钢材由上面的欠火概率单独处理。
+        if (expiredHeatedMaterials(level)) {
+            for (int slot : new int[] {0, 2}) giveBack(player, inventory.removeItemNoUpdate(slot));
+            tell(player, "锻造失败：灼热工件只剩 10 秒以内就会冷却，材料已返还背包。请重新放回烧铁炉加热。");
+            level.playSound(null, pos, SoundEvents.ANVIL_LAND, SoundSource.BLOCKS, 0.8f, 0.55f);
+            sync();
+            return;
+        }
         // 煤炭 → 4 份碳粉
         if (!inventory.getItem(4).isEmpty()) {
             inventory.setItem(4, ItemStack.EMPTY);
@@ -365,7 +399,7 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
         // 灼热融合钢 → 粗制刀条（第二锤）
         if (work.is(GeneratedMod.HEATED_FUSED_STEEL.get())) {
             ItemStack out = new ItemStack(GeneratedMod.CRUDE_BLADE.get());
-            BladeData.copyRatio(work, out);
+            BladeData.copyForgeState(work, out);
             String tag = ratioTag(out);
             inventory.setItem(0, ItemStack.EMPTY);
             giveBack(player, out);
@@ -376,7 +410,7 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
         // 灼热粗制刀条 → 未完成的刀条（第三锤）
         if (work.is(GeneratedMod.HEATED_CRUDE_BLADE.get())) {
             ItemStack out = new ItemStack(GeneratedMod.UNFINISHED_BLADE.get());
-            BladeData.copyRatio(work, out);
+            BladeData.copyForgeState(work, out);
             String tag = ratioTag(out);
             inventory.setItem(0, ItemStack.EMPTY);
             giveBack(player, out);
@@ -387,12 +421,13 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
         // 灼热覆土刀条 → 烫手的刀条（最后一锤）
         if (work.is(GeneratedMod.HEATED_CLAY_BLADE.get())) {
             ItemStack out = new ItemStack(GeneratedMod.HOT_BLADE.get());
-            BladeData.copyRatio(work, out);
+            BladeData.copyForgeState(work, out);
+            BladeData.setHeatTicks(out, BladeData.heatTicks(work));
             BladeData.setHotSince(out, level.getGameTime());
             String tag = ratioTag(out);
             inventory.setItem(0, ItemStack.EMPTY);
             giveBack(player, out);
-            tell(player, "淬火前的最后一锤完成！刀条" + tag + "烫手：右键有水炼药锅急速降温，或握在包里等 30 秒。");
+            tell(player, "淬火前的最后一锤完成！刀条" + tag + "烫手：右键有水炼药锅急速降温，或查看物品提示等待自然冷却。");
             finish(level, pos, player, Kind.METAL);
             return;
         }
@@ -443,6 +478,10 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
             }
             ItemStack out = new ItemStack(GeneratedMod.FUSED_STEEL.get());
             BladeData.putMixedRatio(out, counts);
+            BladeData.setHeatPenalty(out, fusionHeatPenalty());
+            BladeData.setHeatDurabilityPenalty(out, fusionHeatDurabilityPenalty());
+            BladeData.setUnderheatPenalty(out, fusionUnderheatPenalty());
+            BladeData.setUnderheatAttackPenalty(out, fusionUnderheatAttackPenalty());
             // 提示必须在 giveBack 之前、并且按枚数直接算：塞进背包后原栈可能被合并清空，
             // 再读物品 NBT 会得到 0（背包里那份悬停提示是正常的）。
             String mix = BladeData.ratioMixSummary(out);
@@ -500,6 +539,15 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
         if (stored.isEmpty()) {
             inventory.setItem(slot, held.copyWithCount(1));
         } else {
+            // 同种钢会叠成一组；保留这一组里最严重的欠火与过热损失，避免合并时洗掉惩罚。
+            BladeData.setHeatPenalty(stored, Math.max(BladeData.heatPenalty(stored), BladeData.heatPenalty(held)));
+            BladeData.setHeatDurabilityPenalty(stored,
+                    Math.max(BladeData.heatDurabilityPenalty(stored), BladeData.heatDurabilityPenalty(held)));
+            BladeData.setUnderheatPenalty(stored, Math.max(BladeData.underheatPenalty(stored), BladeData.underheatPenalty(held)));
+            BladeData.setUnderheatAttackPenalty(stored,
+                    Math.max(BladeData.underheatAttackPenalty(stored), BladeData.underheatAttackPenalty(held)));
+            BladeData.setUnderheatRatio(stored,
+                    Math.max(BladeData.underheatRatio(stored), BladeData.underheatRatio(held)));
             stored.grow(1);
         }
         held.shrink(1);
@@ -573,6 +621,74 @@ public class ForgeWorkbenchBlockEntity extends BlockEntity {
         if (stack.is(GeneratedMod.HEATED_LOW_CARBON.get())) return BladeData.GRADE_LOW_CARBON;
         if (stack.is(GeneratedMod.HEATED_HIGH_CARBON.get())) return BladeData.GRADE_HIGH_CARBON;
         return -1;
+    }
+
+    /** 非融合工序的灼热材料只剩 10 秒以内冷却时，视为本次锻造失败。 */
+    private boolean expiredHeatedMaterials(Level level) {
+        for (int slot : new int[] {0, 2}) {
+            ItemStack stack = inventory.getItem(slot);
+            if ((stack.is(GeneratedMod.HEATED_IRON.get()) || isHeatedWork(stack))
+                    && !forgeReady(level, stack)) return true;
+        }
+        return false;
+    }
+
+    /** 融合槽中所有钢材里最严重的过火攻击损失，传给融合钢。 */
+    private float fusionHeatPenalty() {
+        float penalty = 0.0f;
+        for (int slot : FUSION_SLOTS) penalty = Math.max(penalty, BladeData.heatPenalty(inventory.getItem(slot)));
+        return penalty;
+    }
+
+    /** 融合槽中所有钢材里最严重的过火耐久损失，传给融合钢。 */
+    private float fusionHeatDurabilityPenalty() {
+        float penalty = 0.0f;
+        for (int slot : FUSION_SLOTS) {
+            penalty = Math.max(penalty, BladeData.heatDurabilityPenalty(inventory.getItem(slot)));
+        }
+        return penalty;
+    }
+
+    private int fusionUnderheatPenalty() {
+        int penalty = 0;
+        for (int slot : FUSION_SLOTS) penalty = Math.max(penalty, BladeData.underheatPenalty(inventory.getItem(slot)));
+        return penalty;
+    }
+
+    private float fusionUnderheatAttackPenalty() {
+        float penalty = 0.0f;
+        for (int slot : FUSION_SLOTS) {
+            penalty = Math.max(penalty, BladeData.underheatAttackPenalty(inventory.getItem(slot)));
+        }
+        return penalty;
+    }
+
+    /** 五枚钢材中取最严重的欠火程度，作为第一锤的融合失败概率。 */
+    private float fusionUnderheatRatio(Level level) {
+        float ratio = 0.0f;
+        for (int slot : FUSION_SLOTS) {
+            ItemStack stack = inventory.getItem(slot);
+            if (fusionGrade(stack) < 0) continue;
+            ratio = Math.max(ratio, BladeData.underheatRatio(stack));
+            ratio = Math.max(ratio,
+                    cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.underheatRatio(level, stack));
+        }
+        return Math.clamp(ratio, 0.0f, 1.0f);
+    }
+
+    /** 后续工序的剩余冷却时间仍需大于 10 秒。 */
+    private static boolean forgeReady(Level level, ItemStack stack) {
+        return cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.forgeReady(level, stack);
+    }
+
+    /** 上砧时锁定此刻的欠火程度与成功后的损失，之后同种钢堆叠也不会洗掉最差的一枚。 */
+    private static void lockUnderheatPenalty(Level level, ItemStack stack) {
+        float ratio = cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.underheatRatio(level, stack);
+        int durability = cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.expectedUnderheatPenalty(level, stack);
+        float attack = cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.expectedUnderheatAttackPenalty(level, stack);
+        BladeData.setUnderheatRatio(stack, Math.max(BladeData.underheatRatio(stack), ratio));
+        BladeData.setUnderheatPenalty(stack, Math.max(BladeData.underheatPenalty(stack), durability));
+        BladeData.setUnderheatAttackPenalty(stack, Math.max(BladeData.underheatAttackPenalty(stack), attack));
     }
 
     /** 灼热钢锭的中文名，用于提示。 */

@@ -84,10 +84,10 @@ public final class BladeWorkbenchJeiPlugin implements mezz.jei.api.IModPlugin {
                 GeneratedMod.HEATED_FUSED_STEEL.get(), GeneratedMod.HEATED_CRUDE_BLADE.get(),
                 GeneratedMod.HEATED_CLAY_BLADE.get())) {
             registration.addIngredientInfo(material, Component.literal(
-                    "烧铁炉：铁锭、钢锭、低碳钢、高碳钢、融合钢、粗制刀条、覆土刀条分别加热为对应灼热材料。手持材料右键空炉放入，约8秒后用钳子取出，无需另添燃料。每批最多5枚，取完再放下批。刀条烧红后 5 秒内必须夹出，否则颜色渐变成橙黄并过火，出炉为灼热的失败的刀条。"));
+                    "烧铁炉：材料可随时用钳子夹出。铁 5 秒、低碳钢 8 秒、钢与钢制工件 10 秒、高碳钢 12 秒烧透；完美区间分别结束于 7.25、11.6、14.5、17.4 秒，熔化或失败时间分别为 10、16、20、24 秒。每加热 1 秒需冷却 3 秒。完美区间后每 0.5 秒缓慢损失修正；欠火钢材也能尝试融合，欠火比例就是失败概率。"));
         }
         registration.addIngredientInfo(GeneratedMod.HOT_FAILED_BLADE.get(), Component.literal(
-                "灼热的失败的刀条：刀条在烧铁炉里过火了。空手拿着会烫手，自然冷却 15 秒或右键水炼药锅降温，得到失败的刀条。"));
+                "灼热的失败的刀条：刀条在烧铁炉里过火了。空手拿着会烫手，等待自然冷却或右键水炼药锅降温，得到失败的刀条。"));
         registration.addIngredientInfo(GeneratedMod.FAILED_BLADE.get(), Component.literal(
                 "失败的刀条：放进熔炉或烧铁炉回烧，每枚固定烧成 3 枚铁锭。"));
         registration.addIngredientInfo(GeneratedMod.FUSED_STEEL.get(), Component.literal(
@@ -97,9 +97,9 @@ public final class BladeWorkbenchJeiPlugin implements mezz.jei.api.IModPlugin {
         registration.addIngredientInfo(GeneratedMod.UNFINISHED_BLADE.get(), Component.literal(
                 "锻造铁砧第三锤：粗制刀条入炉烧红，用钳子取出灼热粗制刀条，放上空铁砧，用锻造锤右键得到未完成的刀条。"));
         registration.addIngredientInfo(GeneratedMod.CLAY_BLADE.get(), Component.literal(
-                "覆土：主手拿未完成的刀条，副手拿一个黏土球，右键空烧铁炉，消耗一团黏土，得到覆土刀条并直接入炉加热。约8秒后用钳子取出灼热覆土刀条。"));
+                "覆土：主手拿未完成的刀条，副手拿一个黏土球，右键空烧铁炉，消耗一团黏土并直接入炉。钢制刀条 10 秒烧透、14.5 秒结束完美区间、20 秒过火失败；每加热 1 秒需要 3 秒冷却。"));
         registration.addIngredientInfo(GeneratedMod.HOT_BLADE.get(), Component.literal(
-                "最后一锤：灼热覆土刀条放上空锻造铁砧，锻造锤右键得烫手的刀条。右键水炼药锅立即淬火，或带在包里约30秒自然冷却为成品刀条。"));
+                "最后一锤：灼热覆土刀条放上空锻造铁砧，锻造锤右键得烫手的刀条。右键水炼药锅立即淬火，或按物品提示的倒计时自然冷却为成品刀条。"));
         registration.addIngredientInfo(GeneratedMod.QUENCHED_BLADE.get(), Component.literal(
                 "成品刀条：淬火或自然冷却得到。除名刀配方外，手持它对空气右键，备齐纯金属刀镡、刀柄、刀鞘、雪块各一件，可组装名刀·寒霜（点击寒霜本体也能看到组装说明）。"));
         // 寒霜的信息栏：与木偶/竹光同样的写法，绑定在寒霜本体的物品栈上，

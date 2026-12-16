@@ -15,16 +15,13 @@ import net.minecraft.world.level.block.Blocks;
 
 /**
  * 烫手的刀条：覆土刀条在铁砧上锤出的最终工件。
- * 右键有水炼药锅急速淬火；背包里没钳子硬拿会一直烫着，30 秒后自然冷却。
+ * 右键有水炼药锅急速淬火；背包里没钳子硬拿会一直烫着，并按此前加热时长自然冷却。
  * 两种途径都会把它变成「成品刀条」，才能用于制作拔刀剑。
  *
  * <p>它同时是"烧红的金属"：自带 1 点伤害、打中点燃目标，
  * 背包里没钳子时每秒烫掉自己 1 滴血（见 {@link HotMetal}）。</p>
  */
 public class HotBladeItem extends RatioItem implements HotMetal.Hot {
-    /** 30 秒 = 600 游戏刻。 */
-    public static final int COOL_TICKS = 600;
-
     public HotBladeItem(Properties properties) {
         super(properties);
     }
@@ -38,10 +35,8 @@ public class HotBladeItem extends RatioItem implements HotMetal.Hot {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, java.util.List<Component> tooltip, net.minecraft.world.item.TooltipFlag flag) {
         super.appendHoverText(stack, context, tooltip, flag);
-        long since = BladeData.hotSince(stack);
-        long age = context == null ? 0 : context.level() == null ? 0 : context.level().getGameTime() - since;
-        long left = Math.max(0, (COOL_TICKS - age) / 20);
-        tooltip.add(Component.literal("右键水炼药锅降温，自然冷却还需约 " + left + " 秒"));
+        long left = (HotMetal.remainingCoolingTicks(stack, context) + 19L) / 20L;
+        tooltip.add(Component.literal("右键水炼药锅降温，" + left + " 秒后自然冷却"));
         tooltip.add(Component.literal("没钳子时每秒烫 1 滴血"));
     }
 
@@ -71,7 +66,7 @@ public class HotBladeItem extends RatioItem implements HotMetal.Hot {
     /** 把烫手刀条换成成品刀条，配比原样保留。 */
     public static ItemStack coolDown(ItemStack hot) {
         ItemStack cooled = new ItemStack(GeneratedMod.QUENCHED_BLADE.get());
-        BladeData.copyRatio(hot, cooled);
+        BladeData.copyForgeState(hot, cooled);
         return cooled;
     }
 }

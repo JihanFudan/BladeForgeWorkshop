@@ -2,6 +2,8 @@ package cn.blockforge.generated.slashbladereshslashblad;
 
 import cn.blockforge.generated.slashbladereshslashblad.item.HotBladeItem;
 import cn.blockforge.generated.slashbladereshslashblad.item.HotFailedBladeItem;
+import cn.blockforge.generated.slashbladereshslashblad.item.MoltenIronItem;
+import cn.blockforge.generated.slashbladereshslashblad.blockentity.HeatingFurnaceBlockEntity;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -11,6 +13,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -18,7 +21,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 
-/** 全局流程事件：烫手刀条 30 秒自然冷却；双手（工具+板材）加工木/竹刀条。 */
+/** 全局流程事件：灼热工件按加热时长自然冷却；双手（工具+板材）加工木/竹刀条。 */
 public final class ForgeEvents {
     private ForgeEvents() {
     }
@@ -61,6 +64,50 @@ public final class ForgeEvents {
         }
     }
 
+    /**
+     * 整把拔刀剑出炉后的临时战斗效果：普通高温附加 3 点火焰伤害；超过 10 秒后，
+     * 每多烧 1 秒获得 2 秒过热效果。过热期间刀身伤害降低 10%（至少降低 1 点），
+     * 再独立附加 5 点火焰伤害；所有变化只作用于本次命中，不写进刀的面板。
+     */
+    @SubscribeEvent(priority = net.neoforged.bus.api.EventPriority.LOW)
+    public static void heatedBladeDamage(net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Pre event) {
+        var source = event.getSource();
+        if (!(source.getEntity() instanceof Player player) || source.getDirectEntity() != player) return;
+        ItemStack blade = player.getMainHandItem();
+        if (!BladeData.isSlashBlade(blade) || BladeData.hotSince(blade) <= 0) return;
+        long elapsed = Math.max(0L, player.level().getGameTime() - BladeData.hotSince(blade));
+        if (elapsed >= cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.coolingTicks(blade)) return;
+        long overheatDuration = overheatDurationTicks(blade);
+        boolean overheated = overheatDuration > 0L && elapsed < overheatDuration;
+        float bladeDamage = event.getNewDamage();
+        if (overheated) {
+            float reduction = Math.max(1.0f, bladeDamage * 0.10f);
+            bladeDamage = Math.max(0.0f, bladeDamage - reduction);
+        }
+        event.setNewDamage(bladeDamage + (overheated ? 5.0f : 3.0f));
+        if (!event.getEntity().fireImmune()) event.getEntity().igniteForSeconds(4.0f);
+    }
+
+    private static long overheatDurationTicks(ItemStack blade) {
+        return Math.max(0L, BladeData.heatTicks(blade) - HeatingFurnaceBlockEntity.BLADE_RED_TICKS) * 2L;
+    }
+
+    /** 在拔刀剑提示中实时显示炉温、冷却和当前附加效果。 */
+    @SubscribeEvent
+    public static void heatedBladeTooltip(net.neoforged.neoforge.event.entity.player.ItemTooltipEvent event) {
+        ItemStack blade = event.getItemStack();
+        if (!BladeData.isSlashBlade(blade) || BladeData.hotSince(blade) <= 0 || event.getContext().level() == null) return;
+        long leftTicks = cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.remainingCoolingTicks(blade, event.getContext());
+        if (leftTicks <= 0) return;
+        event.getToolTip().add(Component.literal((leftTicks + 19L) / 20L + " 秒后完全冷却"));
+        long elapsed = Math.max(0L, event.getContext().level().getGameTime() - BladeData.hotSince(blade));
+        long overheatLeft = Math.max(0L, overheatDurationTicks(blade) - elapsed);
+        event.getToolTip().add(Component.literal("冷却期间攻击额外附带 " + (overheatLeft > 0L ? 5 : 3) + " 点火焰伤害"));
+        if (overheatLeft > 0L) {
+            event.getToolTip().add(Component.literal("过热：" + (overheatLeft + 19L) / 20L + " 秒内刀身伤害 -10%（至少 -1）"));
+        }
+    }
+
     @SubscribeEvent
     public static void onPlayerTick(PlayerTickEvent.Post event) {
         if (!(event.getEntity() instanceof ServerPlayer player) || player.level().isClientSide) {
@@ -78,22 +125,48 @@ public final class ForgeEvents {
         Inventory inventory = player.getInventory();
         for (int i = 0; i < inventory.getContainerSize(); i++) {
             ItemStack stack = inventory.getItem(i);
+            BladeData.enforceMinimumDurability(stack);
             BladeData.migrateLegacy(stack);
-            if (stack.is(GeneratedMod.HOT_BLADE.get()) && now - BladeData.hotSince(stack) >= HotBladeItem.COOL_TICKS) {
+            if (BladeData.isSlashBlade(stack) && BladeData.hotSince(stack) > 0
+                    && now - BladeData.hotSince(stack) >= cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.coolingTicks(stack)) {
+                BladeData.clearHeat(stack);
+                continue;
+            }
+            if (stack.is(GeneratedMod.HOT_BLADE.get())
+                    && now - BladeData.hotSince(stack) >= cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.coolingTicks(stack)) {
                 inventory.setItem(i, HotBladeItem.coolDown(stack));
                 player.displayClientMessage(Component.literal("刀条自然冷却，现在是成品刀条了。"), true);
             }
             if (stack.is(GeneratedMod.HOT_FAILED_BLADE.get())
                     && now - BladeData.hotSince(stack) >= HotFailedBladeItem.COOL_TICKS) {
                 inventory.setItem(i, HotFailedBladeItem.coolDown(stack));
+                continue;
+            }
+            if (stack.is(GeneratedMod.MOLTEN_IRON.get())
+                    && now - BladeData.hotSince(stack) >= MoltenIronItem.COOL_TICKS) {
+                inventory.setItem(i, new ItemStack(Items.IRON_INGOT, stack.getCount()));
+                player.displayClientMessage(Component.literal("融化的铁已经自然冷却成铁锭。"), true);
+                continue;
+            }
+            Item cold = HeatingFurnaceBlockEntity.coldResult(stack);
+            if (cold != null && now - BladeData.hotSince(stack)
+                    >= cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.coolingTicks(stack)) {
+                ItemStack cooled = new ItemStack(cold, stack.getCount());
+                BladeData.copyForgeState(stack, cooled);
+                inventory.setItem(i, cooled);
             }
         }
     }
 
-    /** 手上拿着烧红的金属、背包（含快捷栏）里又没钳子，就每秒烫掉 1 滴血。 */
+    /** 背包或手上带着烧红金属、又没有钳子，就每秒灼伤并短暂点燃。 */
     private static void burnHotHands(ServerPlayer player) {
-        boolean hot = cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.isHot(player.getMainHandItem())
-                || cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.isHot(player.getOffhandItem());
+        boolean hot = false;
+        for (int i = 0; i < player.getInventory().getContainerSize(); i++) {
+            if (cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.isHot(player.getInventory().getItem(i))) {
+                hot = true;
+                break;
+            }
+        }
         if (!hot) {
             return;
         }

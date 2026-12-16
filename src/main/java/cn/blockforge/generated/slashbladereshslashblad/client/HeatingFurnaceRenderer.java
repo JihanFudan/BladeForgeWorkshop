@@ -13,8 +13,8 @@ import net.minecraft.world.level.Level;
 
 /**
  * 烧铁炉显示：炉口悬浮画着正在烧的物品。
- * 按烧制进度连续染红同一模型，同时提高方块光照；刀条烧好后若一直不夹出，
- * 颜色会在 5 秒宽限里从暗红渐变成发光的橙黄（过度动画），到时即过火报废。
+ * 按各材料自己的烧制进度连续染红同一模型，同时提高方块光照；
+ * 烧透后渐变成明亮橙色，到各自过火时间时金属熔化、刀条报废。
  */
 public class HeatingFurnaceRenderer implements BlockEntityRenderer<HeatingFurnaceBlockEntity> {
     public HeatingFurnaceRenderer(BlockEntityRendererProvider.Context context) {
@@ -36,10 +36,12 @@ public class HeatingFurnaceRenderer implements BlockEntityRenderer<HeatingFurnac
         if (overburn > 0f) {
             heat = 1f;
         }
-        ItemStack display = HeatingFurnaceBlockEntity.coldDisplay(stored);
+        boolean inventoryAppearance = stored.is(cn.blockforge.generated.slashbladereshslashblad.GeneratedMod.MOLTEN_IRON.get())
+                || cn.blockforge.generated.slashbladereshslashblad.BladeData.isSlashBlade(stored);
+        ItemStack display = inventoryAppearance ? stored : HeatingFurnaceBlockEntity.coldDisplay(stored);
         int blockLight = combinedLight >> 4 & 15;
         int skyLight = combinedLight >> 20 & 15;
-        // 橙黄阶段让亮度轻微脉动，看起来像在发光的炉温。
+        // 明亮橙色阶段让亮度轻微脉动，看起来像在发光的炉温。
         float glow = Math.max(heat, overburn * (0.92f + 0.08f * (float) Math.sin(
                 (level.getGameTime() + partialTick) * 0.35)));
         int light = LightTexture.pack(Math.round(blockLight + (15 - blockLight) * glow), skyLight);
@@ -59,8 +61,14 @@ public class HeatingFurnaceRenderer implements BlockEntityRenderer<HeatingFurnac
         for (int i = 0; i < count; i++) {
             double x = count == 1 ? 0.5 : 0.34 + (i % 3) * 0.16;
             double z = count == 1 ? 0.40 : 0.30 + (i / 3) * 0.24;
-            FloatingItem.draw(level, display, x, 0.65, z, count == 1 ? 0.34f : 0.19f,
-                    light, combinedOverlay, poseStack, tinted, i + 7);
+            float scale = count == 1 ? 0.34f : 0.19f;
+            if (inventoryAppearance) {
+                FloatingItem.drawInventory(level, display, x, 0.65, z, scale,
+                        light, combinedOverlay, poseStack, tinted, i + 7);
+            } else {
+                FloatingItem.draw(level, display, x, 0.65, z, scale,
+                        light, combinedOverlay, poseStack, tinted, i + 7);
+            }
         }
         poseStack.popPose();
         BlockPos pos = be.getBlockPos();

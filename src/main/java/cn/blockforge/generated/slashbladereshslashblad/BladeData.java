@@ -25,6 +25,13 @@ public final class BladeData {
     private static final String RATIO_HIGH_CARBON = "HighCarbon";
     private static final String[] RATIO_KEYS = {RATIO_STEEL, RATIO_LOW_CARBON, RATIO_HIGH_CARBON};
     private static final String HOT = "HotSince";
+    private static final String HEAT_TICKS = "ForgeHeatTicks";
+    private static final String HEAT_PENALTY = "ForgeHeatPenalty";
+    private static final String HEAT_PENALTY_V2 = "ForgeHeatPenaltyHundredths";
+    private static final String HEAT_DURABILITY_PENALTY = "ForgeHeatDurabilityPenaltyHundredths";
+    private static final String UNDERHEAT_PENALTY = "ForgeUnderheatPenalty";
+    private static final String UNDERHEAT_ATTACK_PENALTY = "ForgeUnderheatAttackPenalty";
+    private static final String UNDERHEAT_RATIO = "ForgeUnderheatRatio";
 
     /**
      * 金属种类（融合钢与后续工件携带，决定成品刀的攻击/耐久上限修正）。
@@ -106,6 +113,17 @@ public final class BladeData {
         return SlashBladeBridge.isBlade(stack);
     }
 
+    /** 所有拔刀剑的耐久上限最低为 10；旧刀进入玩家背包后也会自动修正。 */
+    public static void enforceMinimumDurability(ItemStack stack) {
+        if (!isSlashBlade(stack)) return;
+        CompoundTag state = externalState(stack);
+        int maxDamage = state.getInt(MAX_DAMAGE);
+        if (maxDamage >= 10) return;
+        state.putInt(MAX_DAMAGE, 10);
+        state.putInt(CURRENT_DAMAGE, Math.clamp(state.getInt(CURRENT_DAMAGE), 0, 10));
+        saveExternalState(stack, state);
+    }
+
     public static boolean isProudSoul(ItemStack stack) {
         ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
         return PROUDSOUL.equals(id) || PROUDSOUL_INGOT.equals(id) || PROUDSOUL_SPHERE.equals(id);
@@ -136,19 +154,19 @@ public final class BladeData {
         return 0;
     }
 
-    public static int damageBonus(ItemStack stack) {
-        return root(stack).getInt(DAMAGE);
+    public static float damageBonus(ItemStack stack) {
+        return root(stack).getFloat(DAMAGE);
     }
 
     public static int durabilityBonus(ItemStack stack) {
         return root(stack).getInt(DURABILITY);
     }
 
-    public static void markBlade(ItemStack stack, int damage, int durability, String guard) {
+    public static void markBlade(ItemStack stack, float damage, int durability, String guard) {
         CompoundTag root = root(stack);
         root.putInt("DataVersion", 2);
         root.putBoolean(BLADE, true);
-        root.putInt(DAMAGE, damage);
+        root.putFloat(DAMAGE, damage);
         root.putInt(DURABILITY, durability);
         root.putString(GUARD, guard);
         save(stack, root);
@@ -158,12 +176,12 @@ public final class BladeData {
      * 将本附属的材质修正写入 SlashBlade Resharped 实际使用的 bladeState。
      * 该方法不依赖对方的 Forge 类，因此在没有开发依赖时也能编译。
      */
-    public static void markCompatibleBlade(ItemStack stack, int damage, int durability, String guard, boolean bamboo) {
+    public static void markCompatibleBlade(ItemStack stack, float damage, int durability, String guard, boolean bamboo) {
         CompoundTag state = externalState(stack);
         float baseAttack = state.contains(BASE_ATTACK) ? state.getFloat(BASE_ATTACK) : (bamboo ? 3.0f : 2.0f);
         int maxDamage = state.contains(MAX_DAMAGE) ? state.getInt(MAX_DAMAGE) : (bamboo ? 70 : 60);
         state.putFloat(BASE_ATTACK, Math.max(1.0f, baseAttack + damage));
-        state.putInt(MAX_DAMAGE, Math.max(1, maxDamage + durability));
+        state.putInt(MAX_DAMAGE, Math.max(10, maxDamage + durability));
         state.putInt(CURRENT_DAMAGE, 0);
         state.putBoolean("isBroken", false);
         state.putBoolean("isSealed", false);
@@ -193,7 +211,7 @@ public final class BladeData {
             float base = state.getFloat(BASE_ATTACK);
             if (basic && old.contains(BASE_ATTACK)) {
                 state.putFloat(BASE_ATTACK, Math.max(1f, old.getFloat(BASE_ATTACK)));
-                if (old.contains(MAX_DAMAGE)) state.putInt(MAX_DAMAGE, Math.max(1, old.getInt(MAX_DAMAGE)));
+                if (old.contains(MAX_DAMAGE)) state.putInt(MAX_DAMAGE, Math.max(10, old.getInt(MAX_DAMAGE)));
             } else {
                 state.putFloat(BASE_ATTACK, Math.max(1f, base + root.getInt(DAMAGE)));
             }
@@ -222,7 +240,7 @@ public final class BladeData {
             float soulGain = Math.max(0.0f, state.getFloat(BASE_ATTACK) - Math.max(1.0f, vanilla + root.getInt(DAMAGE)));
             state.putFloat(BASE_ATTACK, Math.max(1.0f, vanilla + (gold ? 2.0f : 0.0f) + soulGain));
             int durabilityShrink = Math.max(0, root.getInt(DURABILITY) - (gold ? 1 : 5));
-            state.putInt(MAX_DAMAGE, Math.max(1, state.getInt(MAX_DAMAGE) - durabilityShrink));
+            state.putInt(MAX_DAMAGE, Math.max(10, state.getInt(MAX_DAMAGE) - durabilityShrink));
             state.putInt(CURRENT_DAMAGE, Math.min(Math.max(0, state.getInt(CURRENT_DAMAGE)), state.getInt(MAX_DAMAGE)));
             saveExternalState(stack, state);
             root.putInt(DAMAGE, gold ? 2 : 0);
@@ -437,16 +455,51 @@ public final class BladeData {
         return table[ratioGrade(stack)];
     }
 
-    public static int ratioAttackBonus(ItemStack stack) {
-        // 没有配比记录的刀条（木/竹刀条、未锻打的配方）修正记 0，不凭空加减。
-        return ratioWeighted(stack, GRADE_ATTACK);
+    public static float ratioAttackBonus(ItemStack stack) {
+        // 欠火攻击损失允许保留 0.2 的小数步进；负值会真正扣到成刀基础攻击，但最终攻击仍保底 1。
+        return ratioWeighted(stack, GRADE_ATTACK) - heatPenalty(stack) - underheatAttackPenalty(stack);
     }
 
     public static int ratioDurabilityBonus(ItemStack stack) {
-        return ratioWeighted(stack, GRADE_DURABILITY);
+        // 允许惩罚超过钢材加成并真正降低成刀耐久；所有写入点统一把最终耐久保底为 10。
+        return ratioWeighted(stack, GRADE_DURABILITY)
+                - Math.round(heatDurabilityPenalty(stack)) - underheatPenalty(stack);
     }
 
-    /** 记录“出炉时刻”，烫手刀条靠它做 30 秒自然冷却。 */
+    /** 未烧透但融合成功时锁定 1～5 点整数耐久损失。 */
+    public static void setUnderheatPenalty(ItemStack stack, int penalty) {
+        CompoundTag data = data(stack);
+        data.putInt(UNDERHEAT_PENALTY, Math.clamp(penalty, 0, 5));
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    public static int underheatPenalty(ItemStack stack) {
+        return Math.clamp(data(stack).getInt(UNDERHEAT_PENALTY), 0, 5);
+    }
+
+    /** 未烧透但融合成功时锁定 0.2～1.0 点攻击损失。 */
+    public static void setUnderheatAttackPenalty(ItemStack stack, float penalty) {
+        CompoundTag data = data(stack);
+        data.putFloat(UNDERHEAT_ATTACK_PENALTY, Math.clamp(penalty, 0.0f, 1.0f));
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    public static float underheatAttackPenalty(ItemStack stack) {
+        return Math.clamp(data(stack).getFloat(UNDERHEAT_ATTACK_PENALTY), 0.0f, 1.0f);
+    }
+
+    /** 记录钢材离烧透还差多少：0 为烧透，1 为完全没烧，用于锤击时判定融合失败。 */
+    public static void setUnderheatRatio(ItemStack stack, float ratio) {
+        CompoundTag data = data(stack);
+        data.putFloat(UNDERHEAT_RATIO, Math.clamp(ratio, 0.0f, 1.0f));
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    public static float underheatRatio(ItemStack stack) {
+        return Math.clamp(data(stack).getFloat(UNDERHEAT_RATIO), 0.0f, 1.0f);
+    }
+
+    /** 记录“出炉时刻”，用于动态锻造窗口与自然冷却倒计时。 */
     public static void setHotSince(ItemStack stack, long gameTime) {
         CompoundTag data = data(stack);
         data.putLong(HOT, gameTime);
@@ -455,6 +508,74 @@ public final class BladeData {
 
     public static long hotSince(ItemStack stack) {
         return data(stack).getLong(HOT);
+    }
+
+    /** 记录工件在烧铁炉里累计受热的游戏刻；取出再放回时从这里继续。 */
+    public static void setHeatTicks(ItemStack stack, int ticks) {
+        CompoundTag data = data(stack);
+        // r41 最慢材料和整把拔刀剑需要记录到 22.5 秒。
+        data.putInt(HEAT_TICKS, Math.clamp(ticks, 0, 450));
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    public static int heatTicks(ItemStack stack) {
+        return Math.clamp(data(stack).getInt(HEAT_TICKS), 0, 450);
+    }
+
+    /** 拔刀剑完全冷却后移除临时炉温，不改它原有的模型、属性和养成数据。 */
+    public static void clearHeat(ItemStack stack) {
+        CompoundTag data = data(stack);
+        data.remove(HEAT_TICKS);
+        data.remove(HOT);
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    /** 完美区间之后每 0.5 秒推进一次的过火攻击损失，以百分之一点保存，最多 2 点。 */
+    public static void setHeatPenalty(ItemStack stack, float penalty) {
+        CompoundTag data = data(stack);
+        data.putInt(HEAT_PENALTY, Math.round(Math.clamp(penalty, 0.0f, 2.0f) * 100.0f));
+        data.putBoolean(HEAT_PENALTY_V2, true);
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    public static float heatPenalty(ItemStack stack) {
+        CompoundTag data = data(stack);
+        int raw = data.getInt(HEAT_PENALTY);
+        // r41 旧物品记录的是 0～2 的整点损失；r42 用标记区分百分之一点的新格式。
+        return Math.clamp(data.getBoolean(HEAT_PENALTY_V2) ? raw / 100.0f : raw, 0.0f, 2.0f);
+    }
+
+    /** 完美区间之后的过火耐久损失，以百分之一点保存，最多 10 点。 */
+    public static void setHeatDurabilityPenalty(ItemStack stack, float penalty) {
+        CompoundTag data = data(stack);
+        data.putInt(HEAT_DURABILITY_PENALTY, Math.round(Math.clamp(penalty, 0.0f, 10.0f) * 100.0f));
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    public static float heatDurabilityPenalty(ItemStack stack) {
+        CompoundTag data = data(stack);
+        if (!data.contains(HEAT_DURABILITY_PENALTY)) {
+            // 兼容本轮修改前已经烧过的 r42 工件：旧记录曾同时代表攻击与耐久损失。
+            return heatPenalty(stack);
+        }
+        return Math.clamp(data.getInt(HEAT_DURABILITY_PENALTY) / 100.0f, 0.0f, 10.0f);
+    }
+
+    /** 配比、过热损失与未烧透损失一起传给下一道工件。 */
+    public static void copyForgeState(ItemStack from, ItemStack to) {
+        copyRatio(from, to);
+        setHeatPenalty(to, heatPenalty(from));
+        setHeatDurabilityPenalty(to, heatDurabilityPenalty(from));
+        setUnderheatPenalty(to, underheatPenalty(from));
+        setUnderheatAttackPenalty(to, underheatAttackPenalty(from));
+        setUnderheatRatio(to, underheatRatio(from));
+    }
+
+    /** 清掉出炉时刻；炉温累计保留，方便失败后重新放回炉内续烧。 */
+    public static void clearHotSince(ItemStack stack) {
+        CompoundTag data = data(stack);
+        data.remove(HOT);
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
     }
 
     /* ---------------- 前置拔刀剑物品查询 ---------------- */
@@ -497,24 +618,23 @@ public final class BladeData {
         migrateLegacy(original);
         CompoundTag sourceState = externalState(original);
         CompoundTag targetState = externalState(target);
-        CompoundTag sourceDefaults = externalState(new ItemStack(source.getItem()));
         CompoundTag originalRoot = root(original);
-        float sourceBase = originalRoot.contains("DefinitionAttack") ? originalRoot.getFloat("DefinitionAttack")
-                : sourceDefaults.getFloat(BASE_ATTACK);
         float targetBase = externalState(definition).getFloat(BASE_ATTACK);
-        float tierIncrease = Math.max(0.0f, targetBase - sourceBase);
-        targetState.putFloat(BASE_ATTACK, Math.max(targetState.getFloat(BASE_ATTACK),
-                Math.max(1.0f, sourceState.getFloat(BASE_ATTACK) + tierIncrease)));
+        // 升级时先清掉旧刀的刀条/刀镡修正，只保留耀魂锻打养成，再以目标刀出厂值重算。
+        // 这样旧刀每升一级都不会把同一份制刀修正重复叠加到新刀。
+        float soulAttack = Math.max(0.0f, originalRoot.getFloat(SOUL_ATTACK));
+        targetState.putFloat(BASE_ATTACK, Math.max(1.0f, targetBase + soulAttack));
         // 这三项是前置的原生养成计数，不是附属的锻打次数。
         for (String key : new String[]{"killCount", "proudSoul", "RepairCounter"}) {
             targetState.putInt(key, Math.max(targetState.getInt(key), sourceState.getInt(key)));
         }
         saveExternalState(target, targetState);
 
-        // 保留累计锻打攻击和次数，避免连续升级时丢失历史记录。
+        // 只保留耀魂锻打养成；旧刀的刀条/刀镡修正必须清零，由本次新材料重新写入。
         CompoundTag sourceRoot = root(original);
         CompoundTag targetRoot = root(target);
-        targetRoot.putInt(DAMAGE, sourceRoot.getInt(DAMAGE));
+        targetRoot.putInt(DAMAGE, 0);
+        targetRoot.putInt(DURABILITY, 0);
         targetRoot.putInt(FOLDS, sourceRoot.getInt(FOLDS));
         targetRoot.putFloat(SOUL_ATTACK, sourceRoot.getFloat(SOUL_ATTACK));
         save(target, targetRoot);
@@ -530,12 +650,12 @@ public final class BladeData {
      * 给制作台刀剑附加锻打修正：
      * 在继承后的真实基础值上叠加攻击和耐久修正，不重置当前耐久损耗。
      */
-    public static void applyUpgradeBonus(ItemStack stack, int attack, int durability, String guard) {
+    public static void applyUpgradeBonus(ItemStack stack, float attack, int durability, String guard) {
         CompoundTag state = externalState(stack);
         float baseAttack = state.contains(BASE_ATTACK) ? state.getFloat(BASE_ATTACK) : 1.0f;
         int maxDamage = state.contains(MAX_DAMAGE) ? state.getInt(MAX_DAMAGE) : stack.getMaxDamage();
         state.putFloat(BASE_ATTACK, Math.max(1.0f, baseAttack + attack));
-        state.putInt(MAX_DAMAGE, Math.max(1, maxDamage + durability));
+        state.putInt(MAX_DAMAGE, Math.max(10, maxDamage + durability));
         saveExternalState(stack, state);
         markBlade(stack, damageBonus(stack) + attack, durabilityBonus(stack) + durability, guard);
     }
@@ -543,12 +663,12 @@ public final class BladeData {
     private static final String CUSTOM_PARTS = "CustomBladeParts";
     private static final String[] CUSTOM_PART_NAMES = {"Blade", "Guard", "Sheath", "Handle"};
 
-    /** 写入自定义刀的四个模型来源、所选 SA，并设置服务端真正使用的攻击与耐久。 */
+    /** 写入自定义刀的四个模型来源、所选 SA 与四区域染色，并设置服务端真正使用的攻击与耐久。 */
     public static void configureCustomBlade(ItemStack stack, int attack, int durability, BladePartCatalog.Entry[] parts,
-                                            ResourceLocation slashArt) {
+                                            ResourceLocation slashArt, int[] colors) {
         CompoundTag state = externalState(stack);
         state.putFloat(BASE_ATTACK, Math.max(1, attack));
-        state.putInt(MAX_DAMAGE, Math.max(1, durability));
+        state.putInt(MAX_DAMAGE, Math.max(10, durability));
         state.putInt(CURRENT_DAMAGE, 0);
         state.putBoolean("isBroken", false);
         state.putBoolean("isSealed", false);
@@ -567,6 +687,9 @@ public final class BladeData {
             part.putString("Model", parts[i].model().toString());
             part.putString("Texture", parts[i].texture().toString());
             part.putString("TranslationKey", parts[i].translationKey());
+            // RGB 滤镜染色：0xFFFFFF 表示不染色，其余值在渲染时直接乘进部件贴图。
+            if (colors != null && i < colors.length && (colors[i] & 0xFFFFFF) != 0xFFFFFF)
+                part.putInt("Color", colors[i] & 0xFFFFFF);
             custom.put(CUSTOM_PART_NAMES[i], part);
         }
         data.put(CUSTOM_PARTS, custom);
@@ -574,11 +697,72 @@ public final class BladeData {
         markBlade(stack, Math.max(0, attack - 2), Math.max(0, durability - 35), "custom");
     }
 
+    /** 读取某区域的 RGB 滤镜颜色（0xRRGGBB）；没有染色记录时返回纯白，即保持贴图原色。 */
+    public static int customPartColor(ItemStack stack, int part) {
+        if (part < 0 || part >= CUSTOM_PART_NAMES.length) return 0xFFFFFF;
+        CompoundTag tag = data(stack).getCompound(CUSTOM_PARTS).getCompound(CUSTOM_PART_NAMES[part]);
+        return tag.contains("Color") ? tag.getInt("Color") & 0xFFFFFF : 0xFFFFFF;
+    }
+
     public static ResourceLocation customPartResource(ItemStack stack, int part, String key, ResourceLocation fallback) {
         if (part < 0 || part >= CUSTOM_PART_NAMES.length) return fallback;
         CompoundTag custom = data(stack).getCompound(CUSTOM_PARTS).getCompound(CUSTOM_PART_NAMES[part]);
         ResourceLocation value = ResourceLocation.tryParse(custom.getString(key));
         return value == null ? fallback : value;
+    }
+
+    /** 是否为本制作台组装出的自定义无名之刃：物品对得上，且四个区块的外观记录齐全。 */
+    public static boolean isCustomBlade(ItemStack stack) {
+        if (stack.isEmpty() || !stack.is(GeneratedMod.CUSTOM_BLADE.get())) return false;
+        CompoundTag custom = data(stack).getCompound(CUSTOM_PARTS);
+        for (String name : CUSTOM_PART_NAMES) if (!custom.contains(name)) return false;
+        return true;
+    }
+
+    /** 拆分标记：带标记的无名之刃再点组装时，是就地重组外观，不是消耗材料新开一把。 */
+    public static boolean customDisassembled(ItemStack stack) {
+        return isCustomBlade(stack)
+                && data(stack).getCompound(CUSTOM_PARTS).getBoolean("Disassembled");
+    }
+
+    public static void setCustomDisassembled(ItemStack stack, boolean value) {
+        if (!isCustomBlade(stack)) return;
+        CompoundTag data = data(stack);
+        CompoundTag custom = data.getCompound(CUSTOM_PARTS);
+        if (value) custom.putBoolean("Disassembled", true); else custom.remove("Disassembled");
+        data.put(CUSTOM_PARTS, custom);
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
+    }
+
+    /**
+     * 拆分后就地重组：只替换四个区块的外观来源、SA 与 RGB 染色，
+     * 攻击、耐久上限、当前耐久损耗与耀魂锻打等养成记录原样保留。
+     */
+    public static void reconfigureCustomBlade(ItemStack stack, BladePartCatalog.Entry[] parts,
+                                              ResourceLocation slashArt, int[] colors) {
+        if (!isCustomBlade(stack)) return;
+        if (parts.length > 0 && parts[0] != null) {
+            CompoundTag state = SlashBladeBridge.read(stack);
+            state.putString("model", parts[0].model().toString());
+            state.putString("texture", parts[0].texture().toString());
+            SlashBladeBridge.write(stack, state);
+        }
+        SlashBladeBridge.setSlashArt(stack, slashArt == null ? SlashArtCatalog.DEFAULT : slashArt);
+        CompoundTag data = data(stack);
+        CompoundTag custom = new CompoundTag();
+        for (int i = 0; i < Math.min(4, parts.length); i++) {
+            if (parts[i] == null) continue;
+            CompoundTag part = new CompoundTag();
+            part.putString("Definition", parts[i].definition().toString());
+            part.putString("Model", parts[i].model().toString());
+            part.putString("Texture", parts[i].texture().toString());
+            part.putString("TranslationKey", parts[i].translationKey());
+            if (colors != null && i < colors.length && (colors[i] & 0xFFFFFF) != 0xFFFFFF)
+                part.putInt("Color", colors[i] & 0xFFFFFF);
+            custom.put(CUSTOM_PART_NAMES[i], part);
+        }
+        data.put(CUSTOM_PARTS, custom);
+        CustomData.set(DataComponents.CUSTOM_DATA, stack, data);
     }
 
     public static String customPartSummary(ItemStack stack) {

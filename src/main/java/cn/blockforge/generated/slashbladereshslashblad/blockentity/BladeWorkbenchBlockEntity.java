@@ -105,7 +105,7 @@ public class BladeWorkbenchBlockEntity extends BlockEntity {
         String guard = gold ? "gold" : copper ? "copper" : "iron";
         ItemStack blank = find(GeneratedMod.QUENCHED_BLADE.get());
         // 刀镡修正：金 攻+2 耐+1，铜 攻+1 耐+1，铁 攻+0 耐+5。
-        int attack = (gold ? 2 : copper ? 1 : 0) + BladeData.ratioAttackBonus(blank);
+        float attack = (gold ? 2 : copper ? 1 : 0) + BladeData.ratioAttackBonus(blank);
         int durability = (gold || copper ? 1 : 5) + BladeData.ratioDurabilityBonus(blank);
         ItemStack source = inputs.stream().filter(BladeData::isSlashBlade).findFirst().orElse(ItemStack.EMPTY);
         ItemStack definition = recipe.output(level);

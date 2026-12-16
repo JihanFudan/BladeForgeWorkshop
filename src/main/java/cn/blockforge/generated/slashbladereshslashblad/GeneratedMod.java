@@ -72,6 +72,9 @@ public final class GeneratedMod {
                     props.attributes(cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.attackModifier())));
     public static final DeferredItem<Item> HEATED_LOW_CARBON = hotIngot("heated_low_carbon");
     public static final DeferredItem<Item> HEATED_HIGH_CARBON = hotIngot("heated_high_carbon");
+    public static final DeferredItem<cn.blockforge.generated.slashbladereshslashblad.item.MoltenIronItem> MOLTEN_IRON =
+            ITEMS.registerItem("molten_iron", props -> new cn.blockforge.generated.slashbladereshslashblad.item.MoltenIronItem(
+                    props.attributes(cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.attackModifier())));
     public static final DeferredItem<Item> FUSED_STEEL = ratio("fused_steel");
     public static final DeferredItem<Item> HEATED_FUSED_STEEL = hotRatio("heated_fused_steel");
     public static final DeferredItem<Item> CRUDE_BLADE = ratio("crude_blade");
@@ -84,7 +87,7 @@ public final class GeneratedMod {
                     .attributes(cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.attackModifier())));
     public static final DeferredItem<Item> QUENCHED_BLADE = ITEMS.registerItem("quenched_blade",
             props -> new QuenchedBladeItem(props.stacksTo(1)));
-    // 失败的刀条：刀条类工件在烧铁炉烧好后超过 5 秒没取出，直接过火报废（见 HeatingFurnaceBlockEntity）。
+    // 失败的刀条：刀条工件在烧铁炉累计达到 10 秒后过火报废（见 HeatingFurnaceBlockEntity）。
     public static final DeferredItem<Item> FAILED_BLADE = ITEMS.registerItem("failed_blade", FailedBladeItem::new);
     public static final DeferredItem<HotFailedBladeItem> HOT_FAILED_BLADE = ITEMS.registerItem("hot_failed_blade",
             props -> new HotFailedBladeItem(props.stacksTo(1).attributes(
@@ -200,6 +203,7 @@ public final class GeneratedMod {
                         output.accept(HEATED_HIGH_CARBON.get());
                         output.accept(FUSED_STEEL.get());
                         output.accept(HEATED_FUSED_STEEL.get());
+                        output.accept(MOLTEN_IRON.get());
                         output.accept(CRUDE_BLADE.get());
                         output.accept(HEATED_CRUDE_BLADE.get());
                         output.accept(UNFINISHED_BLADE.get());

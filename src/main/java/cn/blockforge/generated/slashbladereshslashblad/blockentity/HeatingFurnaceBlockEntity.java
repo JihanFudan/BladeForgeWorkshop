@@ -18,32 +18,24 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 
-/**
- * 烧铁炉的方块实体：一次最多放 5 枚（个）可烧材料，约 8 秒烧红。
- * 可烧：铁锭→灼热铁锭、钢锭→灼热钢锭、融合钢→灼热融合钢、粗制刀条→灼热粗制刀条、
- * 覆土刀条→灼热覆土刀条；未完成的刀条配黏土可直接覆土入炉。
- * 烧好后炉膛滚烫，背包（含快捷栏与副手）里有钳子就能右键夹取。炉口悬浮显示物品并逐渐变亮（客户端渲染器）。
- *
- * <p>锻造失败机制：刀条类工件（灼热粗制、灼热覆土）烧红后 5 秒内没夹出来，
- * 就会过火报废成「灼热的失败的刀条」——炉内颜色由红逐渐转成发光的橙黄。夹出来还是烫手品，
- * 自然冷却 15 秒或用炼药锅降温后才是「失败的刀条」，再放回熔炉或烧铁炉回烧固定出 3 枚铁锭。
- * 锭材（铁、钢系、融合钢）不限时。</p>
- */
+/** 烧铁炉：材料可随时夹出，炉温会随物品保存，放回后继续累计。 */
 public class HeatingFurnaceBlockEntity extends BlockEntity {
-    /** 一批烧制耗时（8 秒）。 */
-    public static final int HEAT_TICKS = 160;
-    /** 一次最多塞进炉膛的数量。 */
+    /** 铁锭维持原机制：5 秒烧透、10 秒熔化。 */
+    public static final int FULL_HEAT_TICKS = 100;
+    public static final int MELT_TICKS = 200;
+    /** r41：低碳钢比钢快，高碳钢比钢慢；钢制工件沿用钢锭时间。 */
+    public static final int LOW_CARBON_FULL_TICKS = 160;
+    public static final int STEEL_FULL_TICKS = 200;
+    public static final int HIGH_CARBON_FULL_TICKS = 240;
+    /** 整把拔刀剑使用独立限制：10 秒进入过热，20 秒彻底报废。 */
+    public static final int BLADE_RED_TICKS = 200;
+    public static final int BLADE_MELT_TICKS = 400;
     public static final int BATCH_MAX = 5;
-    /** 刀条烧红后允许在炉里停留的宽限（5 秒 = 100 游戏刻），超时过火报废。 */
-    public static final int FAIL_GRACE_TICKS = 100;
-    /** 一枚失败的刀条回烧固定产出的铁锭数。 */
     public static final int FAILED_BLADE_IRON_YIELD = 3;
 
     private final SimpleContainer inventory = new SimpleContainer(1);
     private long heatStart;
-    private boolean done;
-    /** 烧好（done=true）那一刻的游戏时间，刀条的 5 秒报废倒计时从它起算。 */
-    private long doneTime;
+    private int baseHeatTicks;
 
     public HeatingFurnaceBlockEntity(net.minecraft.world.level.block.entity.BlockEntityType<?> type, BlockPos pos, BlockState state) {
         super(type, pos, state);
@@ -53,146 +45,127 @@ public class HeatingFurnaceBlockEntity extends BlockEntity {
         return new HeatingFurnaceBlockEntity(GeneratedMod.HEATING_FURNACE_ENTITY.get(), pos, state);
     }
 
-    public SimpleContainer items() {
-        return inventory;
-    }
-
+    public SimpleContainer items() { return inventory; }
     public boolean done() {
-        return done;
+        ItemStack stored = inventory.getItem(0);
+        return currentHeatTicks(level == null ? 0L : level.getGameTime()) >= fullHeatTicks(stored);
+    }
+    public boolean failedStored() { return inventory.getItem(0).is(GeneratedMod.HOT_FAILED_BLADE.get()); }
+    public boolean bladeStored() { return BladeData.isSlashBlade(inventory.getItem(0)); }
+
+    /** 每种材料的烧透时间；铁保持原来的 5 秒。 */
+    public static int fullHeatTicks(ItemStack stack) {
+        if (BladeData.isSlashBlade(stack)) return BLADE_RED_TICKS;
+        if (stack.is(GeneratedMod.LOW_CARBON_STEEL.get()) || stack.is(GeneratedMod.HEATED_LOW_CARBON.get())) {
+            return LOW_CARBON_FULL_TICKS;
+        }
+        if (stack.is(GeneratedMod.HIGH_CARBON_STEEL.get()) || stack.is(GeneratedMod.HEATED_HIGH_CARBON.get())) {
+            return HIGH_CARBON_FULL_TICKS;
+        }
+        if (stack.is(GeneratedMod.STEEL_INGOT.get()) || stack.is(GeneratedMod.HEATED_STEEL.get())
+                || stack.is(GeneratedMod.FUSED_STEEL.get()) || stack.is(GeneratedMod.HEATED_FUSED_STEEL.get())
+                || isBladeWork(stack)) {
+            return STEEL_FULL_TICKS;
+        }
+        return FULL_HEAT_TICKS;
     }
 
-    /** 炉口是否已经是过火报废品（灼热的失败的刀条），用于客户端保持橙黄发光。 */
-    public boolean failedStored() {
-        return inventory.getItem(0).is(GeneratedMod.HOT_FAILED_BLADE.get());
+    /** 普通材料的过火时间为烧透时间的两倍；拔刀剑独立在 20 秒报废。 */
+    public static int meltTicks(ItemStack stack) {
+        return BladeData.isSlashBlade(stack) ? BLADE_MELT_TICKS : fullHeatTicks(stack) * 2;
     }
 
-    /** 灼热失败刀条的冷却倒计时进度：炉口染成橙黄发光的程度（0..1）。 */
+    public float heat(Level level, float partialTick) {
+        ItemStack stored = inventory.getItem(0);
+        if (stored.isEmpty()) return 0f;
+        float ticks = baseHeatTicks + (float) (level.getGameTime() + partialTick - heatStart);
+        return Math.clamp(ticks / fullHeatTicks(stored), 0f, 1f);
+    }
+
     public float overburn(Level level, float partialTick) {
         ItemStack stored = inventory.getItem(0);
-        if (stored.isEmpty()) {
-            return 0f;
-        }
-        if (stored.is(GeneratedMod.HOT_FAILED_BLADE.get())) {
-            return 1f;
-        }
-        if (done && isBladeWork(stored)) {
-            float t = (float) (level.getGameTime() + partialTick - doneTime) / FAIL_GRACE_TICKS;
-            return Math.clamp(t, 0f, 1f);
-        }
-        return 0f;
+        if (failedStored() || stored.is(GeneratedMod.MOLTEN_IRON.get())) return 1f;
+        float ticks = baseHeatTicks + (float) (level.getGameTime() + partialTick - heatStart);
+        float redTicks = fullHeatTicks(stored);
+        float meltTicks = meltTicks(stored);
+        return Math.clamp((ticks - redTicks) / (meltTicks - redTicks), 0f, 1f);
+    }
+
+    private int currentHeatTicks(long now) {
+        return currentHeatTicks(now, inventory.getItem(0));
+    }
+
+    /** 夹取时物品已从容器移除，因此必须用被夹出的物品计算它自己的上限。 */
+    private int currentHeatTicks(long now, ItemStack stack) {
+        return Math.clamp(baseHeatTicks + (int) Math.max(0L, now - heatStart), 0, meltTicks(stack));
     }
 
     private static boolean isBladeWork(ItemStack stack) {
-        return stack.is(GeneratedMod.HEATED_CRUDE_BLADE.get())
-                || stack.is(GeneratedMod.HEATED_CLAY_BLADE.get());
+        return stack.is(GeneratedMod.CRUDE_BLADE.get()) || stack.is(GeneratedMod.HEATED_CRUDE_BLADE.get())
+                || stack.is(GeneratedMod.CLAY_BLADE.get()) || stack.is(GeneratedMod.HEATED_CLAY_BLADE.get());
     }
 
-    /** 渲染器用的 0..1 烧制进度（客户端本地按时间推算，不需要每刻同步）。 */
-    public float heat(Level level, float partialTick) {
-        if (inventory.getItem(0).isEmpty()) {
-            return 0f;
-        }
-        if (done) {
-            return 1f;
-        }
-        float t = (float) (level.getGameTime() + partialTick - heatStart) / HEAT_TICKS;
-        return Math.clamp(t, 0f, 1f);
-    }
-
-    /** 该物品烧制后的产物；不可烧返回 null。 */
+    /** 可加热材料对应的烧红形态；烧红材料自身也可放回续烧。 */
     public static Item heatedResult(ItemStack stack) {
-        if (stack.is(Items.IRON_INGOT)) {
-            return GeneratedMod.HEATED_IRON.get();
-        }
-        if (stack.is(GeneratedMod.STEEL_INGOT.get())) {
-            return GeneratedMod.HEATED_STEEL.get();
-        }
-        if (stack.is(GeneratedMod.LOW_CARBON_STEEL.get())) {
-            return GeneratedMod.HEATED_LOW_CARBON.get();
-        }
-        if (stack.is(GeneratedMod.HIGH_CARBON_STEEL.get())) {
-            return GeneratedMod.HEATED_HIGH_CARBON.get();
-        }
-        if (stack.is(GeneratedMod.FUSED_STEEL.get())) {
-            return GeneratedMod.HEATED_FUSED_STEEL.get();
-        }
-        if (stack.is(GeneratedMod.HOT_FAILED_BLADE.get())) {
-            return null;
-        }
-        if (stack.is(GeneratedMod.CRUDE_BLADE.get())) {
-            return GeneratedMod.HEATED_CRUDE_BLADE.get();
-        }
-        if (stack.is(GeneratedMod.CLAY_BLADE.get())) {
-            return GeneratedMod.HEATED_CLAY_BLADE.get();
-        }
-        // 失败的刀条回炉：每枚固定烧成 3 枚铁锭（数量在 serverTick 中按批次放大）。
-        if (stack.is(GeneratedMod.FAILED_BLADE.get())) {
-            return Items.IRON_INGOT;
-        }
+        if (stack.is(Items.IRON_INGOT) || stack.is(GeneratedMod.HEATED_IRON.get())) return GeneratedMod.HEATED_IRON.get();
+        if (stack.is(GeneratedMod.STEEL_INGOT.get()) || stack.is(GeneratedMod.HEATED_STEEL.get())) return GeneratedMod.HEATED_STEEL.get();
+        if (stack.is(GeneratedMod.LOW_CARBON_STEEL.get()) || stack.is(GeneratedMod.HEATED_LOW_CARBON.get())) return GeneratedMod.HEATED_LOW_CARBON.get();
+        if (stack.is(GeneratedMod.HIGH_CARBON_STEEL.get()) || stack.is(GeneratedMod.HEATED_HIGH_CARBON.get())) return GeneratedMod.HEATED_HIGH_CARBON.get();
+        if (stack.is(GeneratedMod.FUSED_STEEL.get()) || stack.is(GeneratedMod.HEATED_FUSED_STEEL.get())) return GeneratedMod.HEATED_FUSED_STEEL.get();
+        if (stack.is(GeneratedMod.CRUDE_BLADE.get()) || stack.is(GeneratedMod.HEATED_CRUDE_BLADE.get())) return GeneratedMod.HEATED_CRUDE_BLADE.get();
+        if (stack.is(GeneratedMod.CLAY_BLADE.get()) || stack.is(GeneratedMod.HEATED_CLAY_BLADE.get())) return GeneratedMod.HEATED_CLAY_BLADE.get();
+        if (stack.is(GeneratedMod.FAILED_BLADE.get())) return Items.IRON_INGOT;
+        // 任意拔刀剑都可整把放进炉内加热；保留原物品和全部养成数据。
+        if (BladeData.isSlashBlade(stack)) return stack.getItem();
         return null;
     }
 
-    /** 烧好后仍画冷态轮廓并染红，使完成一刻也不会跳换贴图。 */
-    public static ItemStack coldDisplay(ItemStack stack) {
-        Item cold = stack.getItem();
-        if (stack.is(GeneratedMod.HEATED_IRON.get())) cold = Items.IRON_INGOT;
-        else if (stack.is(GeneratedMod.HEATED_STEEL.get())) cold = GeneratedMod.STEEL_INGOT.get();
-        else if (stack.is(GeneratedMod.HEATED_LOW_CARBON.get())) cold = GeneratedMod.LOW_CARBON_STEEL.get();
-        else if (stack.is(GeneratedMod.HEATED_HIGH_CARBON.get())) cold = GeneratedMod.HIGH_CARBON_STEEL.get();
-        else if (stack.is(GeneratedMod.HEATED_FUSED_STEEL.get())) cold = GeneratedMod.FUSED_STEEL.get();
-        else if (stack.is(GeneratedMod.HEATED_CRUDE_BLADE.get())) cold = GeneratedMod.CRUDE_BLADE.get();
-        else if (stack.is(GeneratedMod.HEATED_CLAY_BLADE.get())) cold = GeneratedMod.CLAY_BLADE.get();
-        else if (stack.is(GeneratedMod.HOT_FAILED_BLADE.get())) cold = GeneratedMod.FAILED_BLADE.get();
-        return new ItemStack(cold, stack.getCount());
+    public static Item coldResult(ItemStack stack) {
+        if (stack.is(GeneratedMod.HEATED_IRON.get()) || stack.is(GeneratedMod.MOLTEN_IRON.get())) return Items.IRON_INGOT;
+        if (stack.is(GeneratedMod.HEATED_STEEL.get())) return GeneratedMod.STEEL_INGOT.get();
+        if (stack.is(GeneratedMod.HEATED_LOW_CARBON.get())) return GeneratedMod.LOW_CARBON_STEEL.get();
+        if (stack.is(GeneratedMod.HEATED_HIGH_CARBON.get())) return GeneratedMod.HIGH_CARBON_STEEL.get();
+        if (stack.is(GeneratedMod.HEATED_FUSED_STEEL.get())) return GeneratedMod.FUSED_STEEL.get();
+        if (stack.is(GeneratedMod.HEATED_CRUDE_BLADE.get())) return GeneratedMod.CRUDE_BLADE.get();
+        if (stack.is(GeneratedMod.HEATED_CLAY_BLADE.get())) return GeneratedMod.CLAY_BLADE.get();
+        return null;
     }
 
-    private static boolean isHeated(ItemStack stack) {
-        return stack.is(GeneratedMod.HEATED_IRON.get()) || stack.is(GeneratedMod.HEATED_STEEL.get())
-                || stack.is(GeneratedMod.HEATED_LOW_CARBON.get()) || stack.is(GeneratedMod.HEATED_HIGH_CARBON.get())
-                || stack.is(GeneratedMod.HEATED_FUSED_STEEL.get()) || stack.is(GeneratedMod.HEATED_CRUDE_BLADE.get())
-                || stack.is(GeneratedMod.HEATED_CLAY_BLADE.get()) || stack.is(GeneratedMod.HOT_BLADE.get());
+    public static ItemStack coldDisplay(ItemStack stack) {
+        Item cold = coldResult(stack);
+        if (stack.is(GeneratedMod.HOT_FAILED_BLADE.get())) cold = GeneratedMod.FAILED_BLADE.get();
+        return new ItemStack(cold == null ? stack.getItem() : cold, stack.getCount());
     }
 
     public void dropStoredItems(net.minecraft.server.level.ServerLevel level, BlockPos pos) {
         ItemStack stored = inventory.getItem(0);
-        if (stored.is(GeneratedMod.HOT_FAILED_BLADE.get())) {
-            BladeData.setHotSince(stored, level.getGameTime());
-        }
+        if (!stored.isEmpty()) prepareTaken(stored, level.getGameTime());
         net.minecraft.world.Containers.dropContents(level, pos, inventory);
     }
 
     public ItemInteractionResult interactFurnace(Level level, BlockPos pos, Player player, ItemStack held, BlockHitResult hit) {
-        if (level.isClientSide()) {
-            return ItemInteractionResult.SUCCESS;
-        }
+        if (level.isClientSide()) return ItemInteractionResult.SUCCESS;
         ItemStack stored = inventory.getItem(0);
-        // 一、烧好了：背包里有钳子就能夹取（不再要求钳子必须拿在手上）
-        if (!stored.isEmpty() && done) {
-            if (held.is(GeneratedMod.TONGS.get())
-                    || cn.blockforge.generated.slashbladereshslashblad.ForgeEvents.hasTongsInInventory(player)) {
-                ItemStack taken = inventory.removeItemNoUpdate(0);
-                if (taken.is(GeneratedMod.HOT_FAILED_BLADE.get())) {
-                    BladeData.setHotSince(taken, level.getGameTime());
-                }
-                giveBack(player, taken);
-                done = false;
-                heatStart = 0;
-                doneTime = 0;
-                level.playSound(null, pos, SoundEvents.FIRE_EXTINGUISH, SoundSource.BLOCKS, 0.7f, 1.3f);
-                if (!taken.is(GeneratedMod.FAILED_BLADE.get())
-                        && !taken.is(GeneratedMod.HOT_FAILED_BLADE.get())) {
-                    tell(player, "用钳子夹出来了！趁热放上锻造铁砧。");
-                }
-                sync();
-            } else {
-                String warning = isBladeWork(stored)
-                        ? "，再过 " + Math.max(1, (int) ((FAIL_GRACE_TICKS - (level.getGameTime() - doneTime) + 19) / 20)) + " 秒过火"
-                        : "";
-                tell(player, "炉膛烫手：背包里放钳子，再右键取件" + warning + "。");
+
+        // 炉内材料无论烧到哪一步都能夹出。
+        if (!stored.isEmpty() && (held.is(GeneratedMod.TONGS.get())
+                || cn.blockforge.generated.slashbladereshslashblad.ForgeEvents.hasTongsInInventory(player))) {
+            ItemStack taken = inventory.removeItemNoUpdate(0);
+            prepareTaken(taken, level.getGameTime());
+            int heat = BladeData.heatTicks(taken);
+            boolean perfect = !taken.is(GeneratedMod.MOLTEN_IRON.get())
+                    && !taken.is(GeneratedMod.HOT_FAILED_BLADE.get())
+                    && !BladeData.isSlashBlade(taken) && inPerfectRange(taken, heat);
+            giveBack(player, taken);
+            reset();
+            level.playSound(null, pos, SoundEvents.FIRE_EXTINGUISH, SoundSource.BLOCKS, 0.7f, 1.3f);
+            if (perfect) {
+                tell(player, "烧制完美");
             }
+            sync();
             return ItemInteractionResult.SUCCESS;
         }
-        // 二、覆土：未完成的刀条 + 黏土（两只手任意组合），覆土后直接入炉烧红
+
         if (stored.isEmpty()) {
             ItemStack offhand = player.getOffhandItem() == held ? player.getMainHandItem() : player.getOffhandItem();
             if ((held.is(GeneratedMod.UNFINISHED_BLADE.get()) && offhand.is(Items.CLAY_BALL))
@@ -200,161 +173,142 @@ public class HeatingFurnaceBlockEntity extends BlockEntity {
                 ItemStack blade = held.is(GeneratedMod.UNFINISHED_BLADE.get()) ? held : offhand;
                 ItemStack clay = held.is(Items.CLAY_BALL) ? held : offhand;
                 ItemStack clayed = new ItemStack(GeneratedMod.CLAY_BLADE.get());
-                BladeData.copyRatio(blade, clayed);
+                BladeData.copyForgeState(blade, clayed);
                 blade.shrink(1);
                 clay.shrink(1);
-                inventory.setItem(0, clayed);
-                heatStart = level.getGameTime();
-                done = false;
-                doneTime = 0;
-                level.playSound(null, pos, SoundEvents.MUD_PLACE, SoundSource.BLOCKS, 0.8f, 1.0f);
-                tell(player, "覆土完成，炉内直接烧红，约 8 秒后用钳子夹取。");
+                startHeating(level, clayed);
+                tell(player, "覆土完成，刀条已入炉。");
                 sync();
                 return ItemInteractionResult.SUCCESS;
             }
-            // 三、普通入炉
             Item result = heatedResult(held);
             if (result != null) {
                 int n = Math.min(held.getCount(), BATCH_MAX);
                 ItemStack in = held.copyWithCount(n);
                 held.shrink(n);
-                inventory.setItem(0, in);
-                heatStart = level.getGameTime();
-                done = false;
-                doneTime = 0;
-                level.playSound(null, pos, SoundEvents.FURNACE_FIRE_CRACKLE, SoundSource.BLOCKS, 0.9f, 1.0f);
-                tell(player, "已放进烧铁炉（一次最多 " + BATCH_MAX + " 个）。盯着炉口，它会一点点烧红。");
+                if (!in.is(result)) {
+                    ItemStack hot = new ItemStack(result, in.is(GeneratedMod.FAILED_BLADE.get())
+                            ? Math.min(64, n * FAILED_BLADE_IRON_YIELD) : n);
+                    BladeData.copyForgeState(in, hot);
+                    in = hot;
+                }
+                // 金属每冷却 3 秒、拔刀剑每冷却 2 秒等于退回 1 秒烧制进度；重新入炉时继续累计。
+                if (BladeData.hotSince(in) > 0) {
+                    BladeData.setHeatTicks(in,
+                            cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.effectiveHeatTicks(level, in));
+                }
+                BladeData.clearHotSince(in);
+                startHeating(level, in);
+                tell(player, BladeData.isSlashBlade(in) ? "拔刀剑已入炉。" : "材料已入炉。");
                 sync();
                 return ItemInteractionResult.SUCCESS;
             }
             if (held.is(GeneratedMod.UNFINISHED_BLADE.get())) {
-                tell(player, "未完成的刀条要先覆土：另一只手拿一团黏土，再右键炉子即可覆土入炉。");
+                tell(player, "未完成的刀条要先覆土：另一只手拿黏土，再右键炉子。");
                 return ItemInteractionResult.SUCCESS;
             }
-            if (isHeated(held)) {
-                tell(player, "它已经烧红了，直接拿去锻造铁砧。");
-                return ItemInteractionResult.SUCCESS;
-            }
-            if (held.is(GeneratedMod.HOT_FAILED_BLADE.get())) {
-                tell(player, "它还烫手：等 15 秒自然冷却，或右键水炼药锅降温。");
-                return ItemInteractionResult.SUCCESS;
-            }
-            if (held.isEmpty()) {
-                tell(player, "烧铁炉可烧：铁锭、钢锭、低碳钢、高碳钢、融合钢、粗制刀条、覆土刀条；失败刀条回烧每枚出 3 铁锭。");
-                return ItemInteractionResult.SUCCESS;
-            }
-            tell(player, "炉子不收这个。");
+            if (held.isEmpty()) tell(player, "烧铁炉空着。材料放入后可随时用钳子夹出。 ");
+            else tell(player, "炉子不收这个。");
             return ItemInteractionResult.SUCCESS;
         }
-        // 四、正在烧
-        int left = (int) Math.max(0, (HEAT_TICKS - (level.getGameTime() - heatStart) + 10) / 20);
-        if (held.is(GeneratedMod.TONGS.get()) || held.isEmpty()) {
-            tell(player, "还在烧，约 " + left + " 秒后烧红。");
-        } else {
-            tell(player, "炉膛里正烧着，先别塞新的。");
-        }
+
+        tell(player, "炉内正在加热。");
         return ItemInteractionResult.SUCCESS;
     }
 
-    /** 服务端刻：推进烧制，到点换产物；刀条烧红后超过 5 秒没取出就过火报废。 */
+    /** r42：完美区间小幅延长到烧透时间的 45%，只在这里给玩家成功提示。 */
+    public static int perfectEndTicks(ItemStack stack) {
+        int full = fullHeatTicks(stack);
+        return full + Math.max(20, full * 9 / 20);
+    }
+
+    private static boolean inPerfectRange(ItemStack stack, int heatTicks) {
+        return heatTicks >= fullHeatTicks(stack) && heatTicks < perfectEndTicks(stack);
+    }
+
+    private void startHeating(Level level, ItemStack stack) {
+        inventory.setItem(0, stack);
+        baseHeatTicks = BladeData.heatTicks(stack);
+        heatStart = level.getGameTime();
+        level.playSound(null, worldPosition, SoundEvents.FURNACE_FIRE_CRACKLE, SoundSource.BLOCKS, 0.9f, 1.0f);
+    }
+
+    private void prepareTaken(ItemStack stack, long now) {
+        if (!stack.is(GeneratedMod.MOLTEN_IRON.get()) && !stack.is(GeneratedMod.HOT_FAILED_BLADE.get())) {
+            BladeData.setHeatTicks(stack, currentHeatTicks(now, stack));
+        }
+        BladeData.setHotSince(stack, now);
+    }
+
+    private void reset() {
+        heatStart = 0L;
+        baseHeatTicks = 0;
+    }
+
+    /** 普通锻材按各自熔化时间处理；整把拔刀剑 10 秒过热、20 秒报废。 */
     public static void serverTick(Level level, BlockPos pos, BlockState state, HeatingFurnaceBlockEntity be) {
         ItemStack stored = be.inventory.getItem(0);
-        if (stored.isEmpty()) {
-            return;
-        }
-        if (be.done) {
-            if (isBladeWork(stored) && level.getGameTime() - be.doneTime >= FAIL_GRACE_TICKS) {
-                be.inventory.setItem(0, new ItemStack(GeneratedMod.HOT_FAILED_BLADE.get(), stored.getCount()));
-                level.playSound(null, pos, SoundEvents.FIRE_EXTINGUISH, SoundSource.BLOCKS, 0.9f, 0.65f);
-                if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
-                    serverLevel.sendParticles(net.minecraft.core.particles.ParticleTypes.CAMPFIRE_COSY_SMOKE,
-                            pos.getX() + 0.5, pos.getY() + 0.85, pos.getZ() + 0.5,
-                            18, 0.18, 0.12, 0.18, 0.02);
-                    tellNearby(serverLevel, pos, "炉膛里的刀条过火了：先夹出来等它冷却。");
-                }
+        if (stored.isEmpty() || stored.is(GeneratedMod.MOLTEN_IRON.get()) || stored.is(GeneratedMod.HOT_FAILED_BLADE.get())) return;
+        int ticks = be.currentHeatTicks(level.getGameTime());
+        BladeData.setHeatTicks(stored, ticks);
+        boolean slashBlade = BladeData.isSlashBlade(stored);
+        if (!slashBlade) {
+            int perfectEnd = perfectEndTicks(stored);
+            int meltAt = meltTicks(stored);
+            // 完美区间后每 0.5 秒（10 tick）推进一次；同一条线性进度分别映射到
+            // 攻击最多扣 2 点、耐久最多扣 10 点，直到熔化前达到各自上限。
+            int steps = Math.max(0, (ticks - perfectEnd) / 10);
+            int totalSteps = Math.max(1, (meltAt - perfectEnd) / 10);
+            float progress = Math.clamp((float) steps / totalSteps, 0.0f, 1.0f);
+            float attackPenalty = progress * 2.0f;
+            float durabilityPenalty = progress * 10.0f;
+            if (Math.abs(BladeData.heatPenalty(stored) - attackPenalty) >= 0.005f
+                    || Math.abs(BladeData.heatDurabilityPenalty(stored) - durabilityPenalty) >= 0.005f) {
+                BladeData.setHeatPenalty(stored, attackPenalty);
+                BladeData.setHeatDurabilityPenalty(stored, durabilityPenalty);
                 be.sync();
             }
-            return;
         }
-        Item result = heatedResult(stored);
-        if (result == null) {
-            be.done = true;
-            be.doneTime = level.getGameTime();
-            be.sync();
-            return;
+        int meltAt = meltTicks(stored);
+        if (ticks < meltAt) return;
+        ItemStack out;
+        if (isBladeWork(stored)) {
+            out = new ItemStack(GeneratedMod.HOT_FAILED_BLADE.get(), stored.getCount());
+            BladeData.copyForgeState(stored, out);
+            tellNearby((net.minecraft.server.level.ServerLevel) level, pos, "炉内刀条过火，已经变成失败的刀条！");
+        } else {
+            out = new ItemStack(GeneratedMod.MOLTEN_IRON.get(), stored.getCount());
+            tellNearby((net.minecraft.server.level.ServerLevel) level, pos,
+                    slashBlade ? "炉内拔刀剑已经熔化成融化的铁！" : "炉内金属已熔化成融化的铁！");
         }
-        if (level.getGameTime() - be.heatStart >= HEAT_TICKS) {
-            int count = stored.getCount();
-            ItemStack out = stored.is(GeneratedMod.FAILED_BLADE.get())
-                    ? new ItemStack(Items.IRON_INGOT, Math.min(64, count * FAILED_BLADE_IRON_YIELD))
-                    : new ItemStack(result, count);
-            if (!stored.is(GeneratedMod.FAILED_BLADE.get())) {
-                BladeData.copyRatio(stored, out);
-            }
-            be.inventory.setItem(0, out);
-            be.done = true;
-            be.doneTime = level.getGameTime();
-            level.playSound(null, pos, SoundEvents.FIRECHARGE_USE, SoundSource.BLOCKS, 0.25f, 1.6f);
-            if (isBladeWork(out) && level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
-                tellNearby(serverLevel, pos, "刀条烧红了！5 秒内用钳子夹出，否则过火报废。");
-            }
-            be.sync();
-        }
+        be.inventory.setItem(0, out);
+        be.baseHeatTicks = meltAt;
+        be.heatStart = level.getGameTime();
+        level.playSound(null, pos, SoundEvents.LAVA_POP, SoundSource.BLOCKS, 0.9f, 0.75f);
+        be.sync();
     }
 
     private static void tellNearby(net.minecraft.server.level.ServerLevel level, BlockPos pos, String text) {
-        for (Player player : level.players()) {
-            if (player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) <= 64.0) {
-                tell(player, text);
-            }
-        }
+        for (Player player : level.players()) if (player.distanceToSqr(pos.getCenter()) <= 64.0) tell(player, text);
     }
+    private static void tell(Player player, String text) { player.displayClientMessage(net.minecraft.network.chat.Component.literal(text), true); }
+    private static void giveBack(Player player, ItemStack stack) { if (!stack.isEmpty()) player.getInventory().placeItemBackInInventory(stack); }
+    private void sync() { setChanged(); if (level != null && !level.isClientSide) level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3); }
 
-    private static void tell(Player player, String text) {
-        player.displayClientMessage(net.minecraft.network.chat.Component.literal(text), true);
-    }
-
-    private static void giveBack(Player player, ItemStack stack) {
-        if (!stack.isEmpty()) {
-            player.getInventory().placeItemBackInInventory(stack);
-        }
-    }
-
-    private void sync() {
-        setChanged();
-        if (level != null && !level.isClientSide) {
-            level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
-        }
-    }
-
-    @Override
-    public CompoundTag getUpdateTag(net.minecraft.core.HolderLookup.Provider registries) {
-        CompoundTag tag = new CompoundTag();
-        saveAdditional(tag, registries);
-        return tag;
-    }
-
-    @Override
-    public ClientboundBlockEntityDataPacket getUpdatePacket() {
-        return ClientboundBlockEntityDataPacket.create(this);
-    }
-
-    @Override
-    protected void loadAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
+    @Override public CompoundTag getUpdateTag(net.minecraft.core.HolderLookup.Provider registries) { CompoundTag tag = new CompoundTag(); saveAdditional(tag, registries); return tag; }
+    @Override public ClientboundBlockEntityDataPacket getUpdatePacket() { return ClientboundBlockEntityDataPacket.create(this); }
+    @Override protected void loadAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
         heatStart = tag.getLong("HeatStart");
-        done = tag.getBoolean("Done");
-        doneTime = tag.getLong("DoneTime");
+        baseHeatTicks = tag.getInt("BaseHeatTicks");
         inventory.setItem(0, ItemStack.parseOptional(registries, tag.getCompound("Slot0")));
+        // r35 存档兼容：旧炉内已完成材料按彻底烧红处理。
+        if (tag.getBoolean("Done") && baseHeatTicks == 0) baseHeatTicks = FULL_HEAT_TICKS;
     }
-
-    @Override
-    protected void saveAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
+    @Override protected void saveAdditional(CompoundTag tag, net.minecraft.core.HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         tag.putLong("HeatStart", heatStart);
-        tag.putBoolean("Done", done);
-        tag.putLong("DoneTime", doneTime);
-        // 1.21.1 中空物品栈调用 save() 会抛 IllegalStateException（拆方块同步数据时必崩），必须用 saveOptional。
+        tag.putInt("BaseHeatTicks", baseHeatTicks);
         tag.put("Slot0", inventory.getItem(0).saveOptional(registries));
     }
 }

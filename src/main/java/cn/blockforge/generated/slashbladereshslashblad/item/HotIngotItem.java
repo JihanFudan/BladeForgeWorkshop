@@ -26,6 +26,7 @@ public class HotIngotItem extends Item implements HotMetal.Hot {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         super.appendHoverText(stack, context, tooltip, flag);
+        HotMetal.appendCoolingTooltip(stack, context, tooltip, flag);
         tooltip.add(Component.literal("没钳子时每秒烫 1 滴血"));
     }
 }

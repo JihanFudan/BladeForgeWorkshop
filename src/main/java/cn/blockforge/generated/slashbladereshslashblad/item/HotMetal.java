@@ -1,14 +1,20 @@
 package cn.blockforge.generated.slashbladereshslashblad.item;
 
+import java.util.List;
+
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EquipmentSlotGroup;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 
+import cn.blockforge.generated.slashbladereshslashblad.BladeData;
 import cn.blockforge.generated.slashbladereshslashblad.GeneratedMod;
 
 /**
@@ -65,6 +71,74 @@ public final class HotMetal {
             return;
         }
         player.hurt(player.damageSources().inFire(), SELF_DAMAGE_PER_SECOND);
+        player.igniteForSeconds(2.0f);
+    }
+
+    /** 金属每加热 1 秒冷却 3 秒；整把拔刀剑单独限制为每加热 1 秒冷却 2 秒。 */
+    public static int coolingTicks(ItemStack stack) {
+        int heatTicks = BladeData.heatTicks(stack);
+        if (heatTicks <= 0) return BladeData.isSlashBlade(stack) ? 200 : 300;
+        return heatTicks * coolingRatio(stack);
+    }
+
+    private static int coolingRatio(ItemStack stack) {
+        return BladeData.isSlashBlade(stack) ? 2 : 3;
+    }
+
+    /** 按当前世界时间计算剩余冷却刻数；没有世界时显示完整冷却时长。 */
+    public static long remainingCoolingTicks(ItemStack stack, Item.TooltipContext context) {
+        int total = coolingTicks(stack);
+        long since = BladeData.hotSince(stack);
+        if (context == null || context.level() == null || since <= 0) return total;
+        return Math.max(0L, total - Math.max(0L, context.level().getGameTime() - since));
+    }
+
+    /** 灼热锭材和工件共用的倒计时，向上取整，避免最后不足一秒提前显示为 0。 */
+    public static void appendCoolingTooltip(ItemStack stack, Item.TooltipContext context,
+            List<Component> tooltip, TooltipFlag flag) {
+        long left = (remainingCoolingTicks(stack, context) + 19L) / 20L;
+        tooltip.add(Component.literal(left + " 秒后冷却"));
+    }
+
+    /** 当前剩余热量折算成有效烧制刻数；金属按 3 倍冷却，整把拔刀剑按 2 倍冷却。 */
+    public static int effectiveHeatTicks(net.minecraft.world.level.Level level, ItemStack stack) {
+        long since = BladeData.hotSince(stack);
+        if (since <= 0) return BladeData.heatTicks(stack);
+        int ratio = coolingRatio(stack);
+        long remaining = coolingTicks(stack) - Math.max(0L, level.getGameTime() - since);
+        return Math.clamp((int) Math.max(0L, remaining / ratio), 0,
+                cn.blockforge.generated.slashbladereshslashblad.blockentity.HeatingFurnaceBlockEntity.meltTicks(stack));
+    }
+
+    /** 欠火比例：0 表示已烧透，1 表示完全没加热；各类融合惩罚都沿这条 x=y 直线变化。 */
+    public static float underheatRatio(net.minecraft.world.level.Level level, ItemStack stack) {
+        int required = cn.blockforge.generated.slashbladereshslashblad.blockentity.HeatingFurnaceBlockEntity.fullHeatTicks(stack);
+        int effective = effectiveHeatTicks(level, stack);
+        return Math.clamp((required - effective) / (float) required, 0.0f, 1.0f);
+    }
+
+    /** 融合成功时的整数耐久损失：从接近烧透的 1 点，线性增加到完全欠火的 5 点。 */
+    public static int expectedUnderheatPenalty(net.minecraft.world.level.Level level, ItemStack stack) {
+        float ratio = underheatRatio(level, stack);
+        return ratio <= 0.0f ? 0 : Math.clamp((int) Math.ceil(ratio * 5.0f), 1, 5);
+    }
+
+    /** 融合成功时的攻击损失：按 0.2 的五档线性增加到 1.0。 */
+    public static float expectedUnderheatAttackPenalty(net.minecraft.world.level.Level level, ItemStack stack) {
+        float ratio = underheatRatio(level, stack);
+        return ratio <= 0.0f ? 0.0f : Math.clamp((float) Math.ceil(ratio * 5.0f) / 5.0f, 0.2f, 1.0f);
+    }
+
+    /** 只要还有热量就能尝试钢材融合；是否失败由欠火比例直接作为随机概率。 */
+    public static boolean canAttemptFusion(net.minecraft.world.level.Level level, ItemStack stack) {
+        return BladeData.hotSince(stack) > 0 && effectiveHeatTicks(level, stack) > 0;
+    }
+
+    /** 其他锻打工序仍需至少 10 秒剩余冷却，避免彻底冷掉的工件继续加工。 */
+    public static boolean forgeReady(net.minecraft.world.level.Level level, ItemStack stack) {
+        long since = BladeData.hotSince(stack);
+        long remaining = coolingTicks(stack) - Math.max(0L, level.getGameTime() - since);
+        return since > 0 && remaining >= 200;
     }
 
     /** 这件物品是不是"烧红的金属"（客户端切模型、服务端算烫伤都问这一句）。 */

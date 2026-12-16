@@ -116,12 +116,12 @@ public final class HeldBladeModels {
         // 刀鞘用木偶的刀鞘：blade.obj 的 sheath 分组 + 木偶 wood.png 材质表
         hold(GeneratedMod.BLADE_SHEATH.get(), "hold_sheath", "sb_wood", 1, 1, 1, "blade_sheath");
         hold(GeneratedMod.QUENCHED_BLADE.get(), "hold_blade_metal", "sb_oodachi", 1, 1, 1, "quenched_blade");
-        hold(GeneratedMod.CRUDE_BLADE.get(), "hold_blade_metal", "sb_oodachi",
-                0.78f, 0.77f, 0.74f, "crude_blade");
-        hold(GeneratedMod.UNFINISHED_BLADE.get(), "hold_blade_metal", "sb_oodachi",
-                0.88f, 0.88f, 0.9f, "unfinished_blade");
-        hold(GeneratedMod.CLAY_BLADE.get(), "hold_blade_metal", "sb_oodachi",
-                0.96f, 0.92f, 0.84f, "clay_blade");
+        hold(GeneratedMod.CRUDE_BLADE.get(), "hold_blade_metal", "sb_crude",
+                1, 1, 1, "crude_blade");
+        hold(GeneratedMod.UNFINISHED_BLADE.get(), "hold_blade_metal", "sb_unfinished",
+                1, 1, 1, "unfinished_blade");
+        hold(GeneratedMod.CLAY_BLADE.get(), "hold_blade_metal", "sb_clay",
+                1, 1, 1, "clay_blade");
         // 烧红的三件刀条：各自一张材质表（亮橙红 / 暗红黑斑 / 橙红黏土斑），
         // 背包里有钳子时换成"钳子夹着刀条"（另一套以钳子为中心的网格）
         holdGripped(GeneratedMod.HOT_BLADE.get(), "hold_blade_metal", "sb_hot_blade",
@@ -144,6 +144,8 @@ public final class HeldBladeModels {
                 1, 1, 1, "heated_high_carbon", "hold_ingot_grip", "hold_tongs_ingot");
         holdGrippedFlat(GeneratedMod.HEATED_FUSED_STEEL.get(), "hold_ingot", "sb_hot_fused",
                 1, 1, 1, "heated_fused_steel", "hold_ingot_grip", "hold_tongs_ingot");
+        holdGrippedFlat(GeneratedMod.MOLTEN_IRON.get(), "hold_ingot", "sb_hot_iron",
+                1, 0.75f, 0.25f, "molten_iron", "hold_ingot_grip", "hold_tongs_ingot");
         hold(GeneratedMod.WOODEN_BLADE_BLANK.get(), "hold_blade_wood", "sb_wood",
                 1, 1, 1, "wooden_blade_blank");
         hold(GeneratedMod.BAMBOO_BLADE_BLANK.get(), "hold_blade_bamboo", "sb_bamboo",
@@ -190,11 +192,18 @@ public final class HeldBladeModels {
                 drawIcon(stack, held.icon(), pose, buffers, light, overlay);
                 return;
             }
+            MultiBufferSource modelBuffers = buffers;
+            if (cn.blockforge.generated.slashbladereshslashblad.item.HotMetal.isHot(stack)) {
+                long since = cn.blockforge.generated.slashbladereshslashblad.BladeData.hotSince(stack);
+                if (since > 0 && Minecraft.getInstance().level != null) {
+                    modelBuffers = HeatTint.cooling(buffers, stack, Minecraft.getInstance().level);
+                }
+            }
             // 只有"拿在人手上"的工件才换钳子夹持模型。掉落、展示框、工位台面
             // 悬浮等一律不叠钳子——之前手持钳子时所有烧红金属都被误画成夹着，
             // 就是因为没做这个区分。
             if (held.grippable() && isHandContext(ctx) && hasTongsInInventory()) {
-                AssemblyStageModel.render(held.gripWork(), pose, buffers, held.sheet(),
+                AssemblyStageModel.render(held.gripWork(), pose, modelBuffers, held.sheet(),
                         held.r(), held.g(), held.b(), light);
                 AssemblyStageModel.render(held.gripTool(), pose, buffers, TONGS_SHEET,
                         1, 1, 1, light);
@@ -203,11 +212,11 @@ public final class HeldBladeModels {
             // 烧红锭子平放在工位台面上（FIXED 视角）：换宽面朝上的网格，
             // 不再侧着立起来（hold_ingot_flat 网格本身已按台面观感放大过）。
             if (held.flatIngot() && ctx == ItemDisplayContext.FIXED) {
-                AssemblyStageModel.render("hold_ingot_flat", pose, buffers, held.sheet(),
+                AssemblyStageModel.render("hold_ingot_flat", pose, modelBuffers, held.sheet(),
                         held.r(), held.g(), held.b(), light);
                 return;
             }
-            AssemblyStageModel.render(held.part(), pose, buffers, held.sheet(),
+            AssemblyStageModel.render(held.part(), pose, modelBuffers, held.sheet(),
                     held.r(), held.g(), held.b(), light);
         }
     }
