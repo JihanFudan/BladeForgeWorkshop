@@ -4,6 +4,9 @@
   "package": "cn.blockforge.generated.slashbladereshslashblad.mixin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "CreateCrafterBladeFilterMixin",
+    "CreateJeiBladeFilterMixin",
+    "PlayerListRecipeSyncMixin",
     "RecipeManagerMixin",
     "RefinementDamageMixin"
   ],

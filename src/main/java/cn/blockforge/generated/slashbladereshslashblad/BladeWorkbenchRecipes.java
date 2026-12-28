@@ -8,7 +8,9 @@ import net.minecraft.world.item.crafting.*;
 import net.minecraft.world.level.Level;
 import java.util.*;
 
-/** 原配方仍保存在配方管理器中；工作台查询被拦截，制作台使用原配方验证和生成成品。 */
+/** 服务端与客户端的配方表在装载入口就被整条摘除拔刀剑配方并存入保管区：
+ *  任何模组（机械动力自动合成、合成书、JEI/EMI 等）直接遍历配方表都看不到它们；
+ *  本模组的制作台从"剩余表 + 保管区"读回，服务器下发同步包时由 PlayerListRecipeSyncMixin 补回。 */
 public final class BladeWorkbenchRecipes {
     private BladeWorkbenchRecipes() {}
 
@@ -184,8 +186,56 @@ public final class BladeWorkbenchRecipes {
     }
     private record Cache(List<RecipeHolder<?>> source, List<NamedRecipe> recipes) {}
     private static final Map<RecipeManager, Cache> CACHE = Collections.synchronizedMap(new WeakHashMap<>());
+
+    // —— 配方表保管区（服务端和客户端各一份，按 RecipeManager 实例区分）——
+    // 配方表装载入口（apply / replaceRecipes）的收尾注入把拔刀剑的合成/锻造配方整条摘下来存到这里，
+    // 之后游戏配方总表里就不再有这些条目；本模组的制作台界面和图鉴从"剩余表 + 保管区"读回来用。
+    // 服务器给客户端下发配方同步包时，由 PlayerListRecipeSyncMixin 把保管区补回包里，保证客户端也有数据可摘。
+    private static final Map<RecipeManager, List<RecipeHolder<?>>> STASH =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
+    public static List<RecipeHolder<?>> hiddenFor(RecipeManager manager) {
+        return manager == null ? List.of() : STASH.getOrDefault(manager, List.of());
+    }
+
+    /**
+     * 把给定配方表里的拔刀剑合成/锻造配方摘进保管区。整个过程"永不抛出"：
+     * 任何一步失败就维持原表不动（宁可漏隐藏也不炸游戏），查询层拦截兜底。
+     * 注意本方法会在 replaceRecipes 的收尾注入里重入一次，第二趟摘不到东西，属正常收敛。
+     */
+    public static void stashBladeRecipes(RecipeManager manager) {
+        List<RecipeHolder<?>> hidden = new ArrayList<>();
+        try {
+            List<RecipeHolder<?>> all = new ArrayList<>(manager.getOrderedRecipes());
+            for (RecipeHolder<?> holder : all) {
+                try {
+                    if (shouldMove(holder.value(), net.minecraft.core.RegistryAccess.EMPTY)) hidden.add(holder);
+                } catch (RuntimeException ignored) {
+                    // 单条配方取输出失败：保留它，交给查询层拦截兜底。
+                }
+            }
+            if (hidden.isEmpty()) { STASH.put(manager, List.of()); return; }
+            Set<RecipeHolder<?>> dropped = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            dropped.addAll(hidden);
+            List<RecipeHolder<?>> kept = new ArrayList<>();
+            for (RecipeHolder<?> holder : all) if (!dropped.contains(holder)) kept.add(holder);
+            manager.replaceRecipes(kept);
+            // replaceRecipes 的收尾注入会先用空表覆盖保管区，必须在它返回后再写回真正的摘除结果。
+            STASH.put(manager, List.copyOf(hidden));
+        } catch (RuntimeException e) {
+            STASH.put(manager, List.of());
+        }
+    }
+
+    /** 当前可用的原配方集合：服务端与客户端都是"剩余表 + 保管区"。 */
+    private static List<RecipeHolder<?>> currentSource(RecipeManager manager) {
+        List<RecipeHolder<?>> all = new ArrayList<>(manager.getRecipes());
+        all.addAll(hiddenFor(manager));
+        return all;
+    }
+
     public static List<NamedRecipe> namedRecipes(Level level) {
-        List<RecipeHolder<?>> source = level == null ? List.of() : List.copyOf(level.getRecipeManager().getRecipes());
+        List<RecipeHolder<?>> source = level == null ? List.of() : currentSource(level.getRecipeManager());
         if (level != null) {
             Cache cached = CACHE.get(level.getRecipeManager());
             if (cached != null && cached.source.equals(source)) return cached.recipes;
@@ -222,6 +272,16 @@ public final class BladeWorkbenchRecipes {
     public static boolean shouldMove(Recipe<?> recipe, net.minecraft.core.HolderLookup.Provider registries) {
         return (recipe instanceof CraftingRecipe || recipe instanceof SmithingRecipe)
                 && BladeData.isSlashBlade(recipe.getResultItem(registries));
+    }
+
+    /** 供机械动力适配 mixin 使用：这条合成/锻造配方的产出是不是拔刀剑。
+     *  判定过程永不抛出——取不到产出时按"不是刀"处理，宁可多显示也不炸宿主模组。 */
+    public static boolean outputsSlashBlade(RecipeHolder<?> holder, net.minecraft.core.HolderLookup.Provider registries) {
+        try {
+            return holder != null && shouldMove(holder.value(), registries);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
     public static NamedRecipe find(List<ItemStack> stacks, Level level) {
         for (NamedRecipe recipe : namedRecipes(level)) if (recipe.matches(stacks, level)) return recipe;
